@@ -62,7 +62,7 @@ export class PendingQuestions {
   /** An answer sent to start a run of its own, until the model has it; `runSeen` once a run started after it. */
   private starting: { id: string; message: AnswerMessage; timer: ReturnType<typeof setTimeout>; runSeen: boolean } | null = null;
   private running = false;
-  /** How the last turn ended. */
+  /** How the last turn ended, kept for its run's end. */
   private lastStop: string | undefined;
   private generation = 0;
   private sequence = 0;
@@ -176,8 +176,9 @@ export class PendingQuestions {
 
   /** A message entered the conversation: an answer in it has reached the model's context. */
   messageStarted(message: any): void {
-    // The next run is answering without the carried answer: it was not queued after all.
-    if (message?.role === "assistant" && this.unseen?.carried) this.keepUnseen();
+    // The next run is answering without the carried answer, which may not be queued after all: it is
+    // steered in again, and tools stay held until one copy is in. A second copy is the price of not guessing.
+    if (message?.role === "assistant" && this.unseen?.carried) this.steer(this.unseen.question, this.unseen.message);
     if (message?.role !== "custom" || message.customType !== ANSWER_TYPE) return;
     this.unseen = null;
     if (this.starting && message.details?.answerId === this.starting.id) {
@@ -186,7 +187,7 @@ export class PendingQuestions {
     }
   }
 
-  turnFinished(message: any): void {
+  recordStop(message: any): void {
     this.lastStop = message?.stopReason;
   }
 
@@ -353,7 +354,7 @@ export function registerQuestionHooks(pi: ExtensionAPI, questions: PendingQuesti
     return reason ? { block: true, reason } : undefined;
   });
   pi.on("agent_start", async () => questions.runStarted());
-  pi.on("turn_end", async (event: any) => questions.turnFinished(event?.message));
+  pi.on("turn_end", async (event: any) => questions.recordStop(event?.message));
   pi.on("agent_settled", async (_event, ctx) => questions.settled(ctx));
   pi.on("message_start", async (event: any) => questions.messageStarted(event?.message));
   pi.on("input", async (event: any, ctx: any) => {

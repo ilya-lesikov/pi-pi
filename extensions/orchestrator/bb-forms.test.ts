@@ -482,7 +482,7 @@ describe("ask_user and confirm under bb", () => {
     asking.questions.runStarted();
     await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
     expect(asking.sent[0]!.options).toEqual({ deliverAs: "steer", triggerTurn: true });
-    asking.questions.turnFinished({ stopReason: "aborted" });
+    asking.questions.recordStop({ stopReason: "aborted" });
     asking.questions.settled(busyCtx);
     expect(asking.sent[1]).toEqual({ message: asking.sent[0]!.message, options: { triggerTurn: false } });
     expect(asking.questions.blockReason("bash")).toBeUndefined();
@@ -497,7 +497,7 @@ describe("ask_user and confirm under bb", () => {
     asking.questions.settled(busyCtx);
     asking.questions.runStarted();
     await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
-    asking.questions.turnFinished({ stopReason: "stop" });
+    asking.questions.recordStop({ stopReason: "stop" });
     asking.questions.settled(busyCtx);
     expect(asking.sent).toHaveLength(1);
     expect(asking.questions.blockReason("bash")).toMatch(/^Not run: the user has answered/);
@@ -508,17 +508,21 @@ describe("ask_user and confirm under bb", () => {
     expect(asking.questions.blockReason("bash")).toBeUndefined();
     expect(asking.sent).toHaveLength(1);
 
-    // One the next run does not take in was not queued after all: it goes into the conversation then.
+    // One the next run does not take in first is steered in again, with tools held until a copy is in.
     await asking.registered.get("confirm").execute("id", { question: "Again?" }, undefined, undefined, busyCtx);
     await asking.questions.turnEnded(busyCtx, EXPLAINED);
     asking.questions.settled(busyCtx);
     asking.questions.runStarted();
     await vi.waitFor(() => expect(asking.sent).toHaveLength(2));
-    asking.questions.turnFinished({ stopReason: "stop" });
+    asking.questions.recordStop({ stopReason: "stop" });
     asking.questions.settled(busyCtx);
     asking.questions.runStarted();
     asking.questions.messageStarted({ role: "assistant" });
-    expect(asking.sent[2]).toEqual({ message: asking.sent[1]!.message, options: { triggerTurn: false } });
+    expect(asking.sent[2]).toEqual({ message: asking.sent[1]!.message, options: { deliverAs: "steer", triggerTurn: true } });
+    expect(asking.questions.blockReason("bash")).toMatch(/^Not run: the user has answered your question \("Again\?"\)/);
+    asking.questions.messageStarted({ role: "assistant" });
+    expect(asking.sent).toHaveLength(3);
+    asking.questions.messageStarted({ role: "custom", ...asking.sent[2]!.message });
     expect(asking.questions.blockReason("bash")).toBeUndefined();
   });
 
