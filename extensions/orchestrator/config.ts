@@ -796,6 +796,7 @@ function applyAtomicOverrides(merged: Record<string, any>, layers: Array<Record<
     const entries: Record<string, unknown> = {};
     for (const layer of layers) {
       for (const [name, entry] of Object.entries(isObject(layer?.skills?.entries) ? layer!.skills.entries : {})) {
+        if (DANGEROUS_KEYS.has(name)) continue;
         if (entry === null) delete entries[name];
         else entries[name] = structuredClone(entry);
       }

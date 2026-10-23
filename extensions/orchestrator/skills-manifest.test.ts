@@ -139,11 +139,33 @@ describe("skills", () => {
     process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
     writeSkill(join(home, ".agents", "skills"), "mine", "mine");
     writeFileSync(join(home, ".agents", "skills", "README.md"), "---\nname: readme\ndescription: not a skill here\n---\n");
+    writeSkill(join(home, ".pi", "skills"), "old", "old folder");
     cwd = home;
     const set = skills({ trusted: false });
     expect(set.byName.get("mine")?.layer).toBe("global");
+    expect(set.byName.get("old")?.layer).toBe("global");
     expect(set.byName.has("readme")).toBe(false);
     expect(set.issues.some((issue) => issue.kind === "untrusted")).toBe(false);
+  });
+
+  it("keeps a project's link to a shared folder a project folder", () => {
+    delete process.env.PI_SKILLS_DIR;
+    const home = join(root, "home");
+    process.env.HOME = home;
+    process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
+    writeSkill(join(home, ".agents", "skills"), "shared", "from the shared folder");
+    writeSkill(join(home, ".pi", "agent", "skills"), "shared", "from the agent folder");
+    rmSync(projectSkills(), { recursive: true });
+    symlinkSync(join(home, ".agents", "skills"), projectSkills());
+    expect(skills().byName.get("shared")).toMatchObject({ layer: "project", description: "from the shared folder" });
+    expect(skills({ toggles: { loadBundled: true, loadGlobal: false, loadProject: true } }).byName.has("shared")).toBe(true);
+  });
+
+  it("reads only regular files, whatever a SKILL.md links to", () => {
+    mkdirSync(join(global, "device"));
+    symlinkSync("/dev/zero", join(global, "device", "SKILL.md"));
+    symlinkSync("/dev/zero", join(global, "zero.md"));
+    expect(skills().found.has("device")).toBe(false);
   });
 
   it("stops walking a folder that links to a huge tree, and says so", () => {
@@ -161,8 +183,12 @@ describe("skills", () => {
     writeFileSync(join(global, "Bad_Name", "SKILL.md"), "---\ndescription: d\n---\n");
     mkdirSync(join(global, "empty"));
     writeFileSync(join(global, "empty", "SKILL.md"), "---\nname: empty\n---\n");
-    const messages = skills().issues.filter((issue) => issue.kind === "invalid-skill").map((issue) => issue.message);
+    mkdirSync(join(global, "broken"));
+    writeFileSync(join(global, "broken", "SKILL.md"), "---\nname: broken\ndescription: a: b: c\n---\n");
+    const issues = skills().issues;
+    const messages = issues.filter((issue) => issue.kind === "invalid-skill").map((issue) => issue.message);
     expect(messages).toEqual(expect.arrayContaining([expect.stringContaining('"Bad_Name" is not a valid skill name'), expect.stringContaining("it has no description")]));
+    expect(issues).toContainEqual(expect.objectContaining({ kind: "unreadable", message: expect.stringMatching(/broken\/SKILL\.md: .+/) }));
   });
 
   it("stops at the working directory outside a repository", () => {
@@ -281,6 +307,8 @@ describe("skills", () => {
     expect(catalogNames(off)).not.toContain("pp-review");
     expect(off.issues).toContainEqual(expect.objectContaining({ kind: "disabled-target", skill: "addition" }));
     expect(() => loadSkill(off, "pp-review")).toThrow("turned off");
+    expect(() => loadSkill(off, "review")).toThrow("turned off");
+    expect(() => loadSkill(off, "addition")).toThrow(/not in use: addition extends pp-review, which is turned off/);
     const back = skills({ global: { "stand-in": { replaces: "pp-git-work", enabled: false } } });
     expect(back.byName.get("pp-git-work")?.base.name).toBe("pp-git-work");
     expect(back.byName.has("stand-in")).toBe(false);
@@ -297,9 +325,11 @@ describe("skills", () => {
     const set = skills();
     expect(set.byName.get("pp-review")?.layer).toBe("bundled");
     expect(catalogNames(set).filter((name) => name.startsWith("pp-"))).toHaveLength(8);
-    // Nor a whole global folder that is pi-pi's.
+    // Nor a whole global folder that is pi-pi's, and it is not reported as impostors.
     process.env.PI_SKILLS_DIR = bundledSkillsDir();
-    expect(catalogNames(skills()).filter((name) => name.startsWith("pp-"))).toHaveLength(8);
+    const whole = skills();
+    expect(catalogNames(whole).filter((name) => name.startsWith("pp-"))).toHaveLength(8);
+    expect(whole.issues.filter((issue) => issue.kind === "reserved-name")).toEqual([]);
   });
 
   it("keeps a hidden replacement out of the catalog, still standing in for pi-pi's", () => {

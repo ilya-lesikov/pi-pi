@@ -151,9 +151,9 @@ export function skillFolders(layer: SkillLayer, cwd: string): string[] {
   }
   const folders = [join(cwd, ".pi", "skills")];
   for (const dir of ancestorsToRepoRoot(cwd)) folders.push(join(dir, ".agents", "skills"));
-  // Working in the home directory, ~/.agents/skills is still the user's, not a project's.
-  const globals = new Set(skillFolders("global", cwd).map((folder) => realpath(folder) ?? folder));
-  return folders.filter((folder) => !globals.has(realpath(folder) ?? folder));
+  // Working in the home directory, ~/.agents/skills and ~/.pi/skills are still the user's, not a project's.
+  const home = [join(homedir(), ".agents", "skills"), join(homedir(), ".pi", "skills")];
+  return folders.filter((folder) => !home.includes(folder));
 }
 
 /** Where pi-pi looked before it read pi's folders: a skill there with an old name used to replace pi-pi's. */
@@ -173,6 +173,15 @@ function ancestorsToRepoRoot(cwd: string): string[] {
     const parent = dirname(dir);
     if (parent === dir) return [cwd];
     dir = parent;
+  }
+}
+
+// A link may point anywhere, a device included; only a regular file is read.
+function isRegularFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
   }
 }
 
@@ -210,7 +219,7 @@ function skillFiles(folder: string, issues: SkillIssue[]): string[] {
       return;
     }
     if (entries.includes("SKILL.md")) {
-      files.push(join(dir, "SKILL.md"));
+      if (isRegularFile(join(dir, "SKILL.md"))) files.push(join(dir, "SKILL.md"));
       return;
     }
     for (const entry of entries) {
@@ -253,6 +262,7 @@ function readFrontmatter(filePath: string, stamp: string): Record<string, unknow
 function readSkill(filePath: string, layer: SkillLayer, folder: string, issues: SkillIssue[]): FoundSkill | null {
   try {
     const stat = statSync(filePath);
+    if (!stat.isFile()) return null;
     if (stat.size > MAX_FILE_BYTES) {
       issues.push({ kind: "limit", message: `Skipped ${filePath}: larger than ${MAX_FILE_BYTES / 1024} KB.` });
       return null;
@@ -280,10 +290,16 @@ function readSkill(filePath: string, layer: SkillLayer, folder: string, issues: 
       folder,
       shadows: [],
     };
-  } catch {
-    issues.push({ kind: "unreadable", message: `Could not read ${filePath}.` });
+  } catch (error: any) {
+    issues.push({ kind: "unreadable", message: `Could not read ${filePath}: ${String(error?.message ?? error).split("\n")[0]}` });
     return null;
   }
+}
+
+let bundledFileSet: Set<string> | undefined;
+function bundledFiles(): Set<string> {
+  bundledFileSet ??= new Set(skillFiles(bundledSkillsDir(), []).map((file) => realpath(file) ?? file));
+  return bundledFileSet;
 }
 
 /**
@@ -300,8 +316,7 @@ function discover(inputs: SkillInputs, issues: SkillIssue[]): Map<string, FoundS
   let seenFolders = new Set<string>();
   for (const layer of LAYERS) {
     if (!enabled(layer)) continue;
-    // pi-pi's own folder is read whole whatever the user's folders link to:
-    // a link into it is an impostor, ignored below, not a claim on its files.
+    // pi-pi's own folder is read whole whatever the user's folders link to.
     if (layer === "bundled") {
       seenFiles = new Set();
       seenFolders = new Set();
@@ -319,13 +334,15 @@ function discover(inputs: SkillInputs, issues: SkillIssue[]): Map<string, FoundS
       for (const filePath of skillFiles(folder, issues)) {
         const real = realpath(filePath) ?? filePath;
         if (seenFiles.has(real)) continue;
+        // pi-pi's own files reached through a user's link are left to the bundled pass, without a word.
+        if (layer !== "bundled" && bundledFiles().has(real)) continue;
+        seenFiles.add(real);
         const skill = readSkill(filePath, layer, folder, issues);
         if (!skill) continue;
         if (layer !== "bundled" && skill.name.startsWith(RESERVED_PREFIX)) {
           issues.push({ kind: "reserved-name", skill: skill.name, message: `Ignored ${filePath}: names starting with "${RESERVED_PREFIX}" belong to pi-pi's own skills.` });
           continue;
         }
-        seenFiles.add(real);
         const existing = found.get(skill.name);
         if (existing) existing.shadows.push({ layer, filePath });
         else found.set(skill.name, skill);
@@ -498,8 +515,12 @@ export function loadSkill(set: SkillSet, name: string): LoadedSkill {
   const current = set.byName.has(name) ? undefined : set.aliases.get(name);
   const skill = set.byName.get(current ?? name);
   if (!skill) {
-    const off = set.found.get(name);
-    if (off) throw new Error(`Skill "${name}" is turned off in /pp → Skills.`);
+    const asked = set.found.get(name) ?? set.found.get(LEGACY_SKILL_NAMES[name] ?? "");
+    if (asked) {
+      const own = set.entries.get(asked.name)?.entry;
+      const reason = own?.enabled === false ? "is turned off" : `is not in use: ${set.issues.find((issue) => issue.skill === asked.name)?.message ?? "see /pp → Skills"}`;
+      throw new Error(`Skill "${name}" ${reason}${own?.enabled === false ? " in /pp → Skills." : ""}`);
+    }
     throw new Error(`Unknown skill "${name}". Available skills: ${set.catalog.map((candidate) => candidate.name).join(", ") || "<none>"}`);
   }
   const body = (found: FoundSkill) => parseFrontmatter(readFileSync(found.filePath, "utf8")).body.trim();

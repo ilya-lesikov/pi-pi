@@ -76,7 +76,24 @@ describe("skill overlap check", () => {
     await checkSkillOverlaps(ctx, set(), { fresh: true });
     expect(complete).toHaveBeenCalledTimes(2);
     skill("deep-review", "Review even more deeply");
-    expect(cachedOverlaps(ctx, set())).toBeUndefined();
+    expect(cachedOverlaps(ctx, set())).toEqual({ status: "checked", overlaps: [], unchecked: [] });
+  });
+
+  it("keeps showing the pairs still unsettled after one of them is settled", async () => {
+    skill("deep-review", "Review deeply");
+    skill("my-bugs", "Fix bugs my way");
+    const { ctx } = ctxAnswering('{"overlaps":[{"a":"A6","b":"B0"},{"a":"A0","b":"B1"}]}');
+    await checkSkillOverlaps(ctx, set());
+    const after = cachedOverlaps(ctx, set({ "deep-review": { extends: "pp-review" } }));
+    expect(after).toMatchObject({ status: "checked", overlaps: [{ bundled: "pp-bug-work", user: "my-bugs" }] });
+  });
+
+  it("leaves skills kept out of the catalog out of the comparison", async () => {
+    mkdirSync(join(dir, "quiet"), { recursive: true });
+    writeFileSync(join(dir, "quiet", "SKILL.md"), "---\nname: quiet\ndescription: quiet\ndisable-model-invocation: true\n---\n");
+    const { ctx, complete } = ctxAnswering();
+    await checkSkillOverlaps(ctx, set());
+    expect(complete).not.toHaveBeenCalled();
   });
 
   it("compares the user's skills with a replacement standing in for pi-pi's", async () => {

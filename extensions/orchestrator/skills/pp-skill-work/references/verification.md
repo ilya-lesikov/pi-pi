@@ -24,7 +24,7 @@ A project directory also keeps the candidate out of every other session while yo
 
 ## The silent disqualification
 
-Before blaming a description for not firing, prove the skill is in the catalog at all: `/pp` → Skills lists every skill found and what the agent gets. The loader parses the frontmatter inside a `try` and drops the file on any failure, so a malformed file is missing from the catalog with no error, no warning and no entry — indistinguishable from a skill that was offered and declined.
+Before blaming a description for not firing, prove the skill is in the catalog at all: `/pp` → Skills lists every skill found and what the agent gets. A malformed file is dropped from the catalog: no error reaches the session, only a line in `/pp` → Diagnostics, so from inside a conversation it is indistinguishable from a skill that was offered and declined.
 
 The description is an unquoted YAML scalar, and the punctuation of ordinary prose breaks it. A bare colon-space is the one that bites:
 

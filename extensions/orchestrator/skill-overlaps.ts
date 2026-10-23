@@ -32,6 +32,9 @@ const SYSTEM_PROMPT = [
 // Results last while the skills, their settings and the model stay the same;
 // a failed check is not kept, so asking again tries again.
 const cache = new Map<string, OverlapCheck>();
+// The last answer per model, so settling one pair does not hide the others until the next check.
+const lastAnswer = new Map<string, SkillOverlap[]>();
+const modelKey = (ctx: any) => `${ctx?.model?.provider}/${ctx?.model?.id}`;
 
 /**
  * What can still compete. Group A is each of pi-pi's skills as the agent gets
@@ -48,7 +51,8 @@ function candidates(set: SkillSet): { bundled: string[]; user: string[] } {
       if (resolved) bundled.push(skill.name);
       continue;
     }
-    if (!resolved || resolved.base !== skill || resolved.replaces || set.entries.get(skill.name)?.entry.standalone) continue;
+    // A skill kept out of the catalog is never loaded unasked, so it competes with nothing.
+    if (!resolved || resolved.base !== skill || resolved.replaces || !resolved.listed || set.entries.get(skill.name)?.entry.standalone) continue;
     user.push(skill.name);
   }
   return { bundled: bundled.sort(), user: user.sort() };
@@ -60,15 +64,22 @@ function description(set: SkillSet, name: string): string {
 
 function cacheKey(ctx: any, set: SkillSet, bundled: string[], user: string[]): string {
   const hash = createHash("sha256");
-  hash.update(`${ctx?.model?.provider}/${ctx?.model?.id}\n`);
+  hash.update(`${modelKey(ctx)}\n`);
   for (const name of [...bundled, "|", ...user]) hash.update(`${name}\u0000${description(set, name)}\n`);
   return hash.digest("hex");
 }
 
-/** The overlaps already found for the skills as they are now, if they were checked. */
+/**
+ * The overlaps already found for the skills as they are now: the exact answer
+ * when nothing changed, else the last answer's pairs that still compete.
+ */
 export function cachedOverlaps(ctx: any, set: SkillSet): OverlapCheck | undefined {
   const { bundled, user } = candidates(set);
-  return cache.get(cacheKey(ctx, set, bundled, user));
+  const exact = cache.get(cacheKey(ctx, set, bundled, user));
+  if (exact) return exact;
+  const last = lastAnswer.get(modelKey(ctx));
+  if (!last) return undefined;
+  return { status: "checked", overlaps: last.filter((overlap) => bundled.includes(overlap.bundled) && user.includes(overlap.user)), unchecked: [] };
 }
 
 /**
@@ -102,6 +113,7 @@ export async function checkSkillOverlaps(ctx: any, set: SkillSet, options: { fre
   if (!overlaps) return { status: "skipped", reason: "the model's answer could not be read" };
   const result: OverlapCheck = { status: "checked", overlaps, unchecked };
   cache.set(key, result);
+  lastAnswer.set(modelKey(ctx), overlaps);
   return result;
 }
 

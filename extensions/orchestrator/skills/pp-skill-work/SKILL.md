@@ -40,7 +40,7 @@ The host is pi-pi, and its loader decides what a skill can be:
 - Inventory the whole folder: `scripts/`, `references/`, templates, assets. A skill is everything it ships.
 - Read every file the body directs the agent to read, with the same suspicion as the body. A reference is loaded as instructions exactly like the body, so a clean `SKILL.md` with a poisoned reference passes a body-only review.
 - Grade against `references/rubric.md`. Check description-versus-body alignment on every candidate — a description promising more than the body delivers is the failure mode bulk generation produces most.
-- Check host parity, not just file layout. pi-pi's loader reads `name`, `description` and `audience` and drops every other frontmatter key: a skill setting `disable-model-invocation: true` to stay quiet until asked becomes model-invocable here, which changes its threat surface as well as its behaviour.
+- Check host parity, not just file layout. pi-pi's loader reads `name`, `description`, `audience` and `disable-model-invocation` and drops every other frontmatter key: a skill that relies on any other key to restrict when or how it runs loses that restriction here, which changes its threat surface as well as its behaviour.
 - Note the maintenance reality — last commit to that path, open issues, whether one author has moved on.
 
 ## Choose the mode before writing anything
