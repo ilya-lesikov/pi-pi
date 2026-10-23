@@ -482,22 +482,44 @@ describe("ask_user and confirm under bb", () => {
     asking.questions.runStarted();
     await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
     expect(asking.sent[0]!.options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    asking.questions.turnFinished({ stopReason: "aborted" });
     asking.questions.settled(busyCtx);
     expect(asking.sent[1]).toEqual({ message: asking.sent[0]!.message, options: { triggerTurn: false } });
     expect(asking.questions.blockReason("bash")).toBeUndefined();
   });
 
-  it("leaves a steered answer still in pi's queue when the run ends, since the next run takes it", async () => {
+  it("leaves a steered answer queued when its run ends without a stop, and holds tools until the next run takes it in", async () => {
     const { forms } = plugin(() => ({ state: "submitted", value: { kind: "confirm", decision: "no" } }), { kinds: ["ask", "confirm"] });
     const { ctx, asking } = tools(forms);
-    const busyCtx = { ...ctx, isIdle: () => false, hasPendingMessages: () => true };
+    const busyCtx = { ...ctx, isIdle: () => false };
     await asking.registered.get("confirm").execute("id", { question: "Drop it?" }, undefined, undefined, busyCtx);
-    await asking.questions.turnEnded({ ...busyCtx, hasPendingMessages: () => false }, EXPLAINED);
+    await asking.questions.turnEnded(busyCtx, EXPLAINED);
     asking.questions.settled(busyCtx);
     asking.questions.runStarted();
     await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
+    asking.questions.turnFinished({ stopReason: "stop" });
     asking.questions.settled(busyCtx);
     expect(asking.sent).toHaveLength(1);
+    expect(asking.questions.blockReason("bash")).toMatch(/^Not run: the user has answered/);
+    // The next run takes it in before its first response.
+    asking.questions.runStarted();
+    asking.questions.messageStarted({ role: "custom", ...asking.sent[0]!.message });
+    asking.questions.messageStarted({ role: "assistant" });
+    expect(asking.questions.blockReason("bash")).toBeUndefined();
+    expect(asking.sent).toHaveLength(1);
+
+    // One the next run does not take in was not queued after all: it goes into the conversation then.
+    await asking.registered.get("confirm").execute("id", { question: "Again?" }, undefined, undefined, busyCtx);
+    await asking.questions.turnEnded(busyCtx, EXPLAINED);
+    asking.questions.settled(busyCtx);
+    asking.questions.runStarted();
+    await vi.waitFor(() => expect(asking.sent).toHaveLength(2));
+    asking.questions.turnFinished({ stopReason: "stop" });
+    asking.questions.settled(busyCtx);
+    asking.questions.runStarted();
+    asking.questions.messageStarted({ role: "assistant" });
+    expect(asking.sent[2]).toEqual({ message: asking.sent[1]!.message, options: { triggerTurn: false } });
+    expect(asking.questions.blockReason("bash")).toBeUndefined();
   });
 
   it("after the run, lets a reply typed in the chat through to the agent and takes the form down", async () => {

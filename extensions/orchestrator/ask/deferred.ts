@@ -58,10 +58,12 @@ export class PendingQuestions {
   private pending: { question: Question; ready: boolean; userQueued: boolean } | null = null;
   private showing: { controller: AbortController; afterRun: boolean } | null = null;
   /** An answer steered into a run that goes on with the user's own message first, until the model has it. */
-  private unseen: { question: Question; message: AnswerMessage } | null = null;
+  private unseen: { question: Question; message: AnswerMessage; carried?: boolean } | null = null;
   /** An answer sent to start a run of its own, until the model has it; `runSeen` once a run started after it. */
   private starting: { id: string; message: AnswerMessage; timer: ReturnType<typeof setTimeout>; runSeen: boolean } | null = null;
   private running = false;
+  /** How the last turn ended. */
+  private lastStop: string | undefined;
   private generation = 0;
   private sequence = 0;
   private readonly listeners = new Set<(open: boolean) => void>();
@@ -144,15 +146,10 @@ export class PendingQuestions {
     this.running = false;
     // A run ended without the answer it was to start with: pi did not start one on it.
     if (this.starting?.runSeen) this.notStarted();
-    // A run that ended without taking its steered answer in was stopped, and pi dropped it with its queue: it is kept for the next run.
-    // One still in pi's queue goes into the next run by itself.
-    const dropped = this.unseen;
-    this.unseen = null;
-    if (dropped && !ctx?.hasPendingMessages?.()) {
-      try {
-        this.host.send(dropped.message, { triggerTurn: false });
-      } catch {}
-    }
+    // A stopped run that never took its steered answer in dropped it with pi's queue: it is kept for the next run.
+    // Otherwise it may still be queued: pi hands queued steers to the next run before its first response.
+    if (this.unseen && this.lastStop === "aborted") this.keepUnseen();
+    else if (this.unseen) this.unseen.carried = true;
     const pending = this.pending;
     if (!pending?.ready) return;
     this.pending = null;
@@ -179,12 +176,18 @@ export class PendingQuestions {
 
   /** A message entered the conversation: an answer in it has reached the model's context. */
   messageStarted(message: any): void {
+    // The next run is answering without the carried answer: it was not queued after all.
+    if (message?.role === "assistant" && this.unseen?.carried) this.keepUnseen();
     if (message?.role !== "custom" || message.customType !== ANSWER_TYPE) return;
     this.unseen = null;
     if (this.starting && message.details?.answerId === this.starting.id) {
       clearTimeout(this.starting.timer);
       this.starting = null;
     }
+  }
+
+  turnFinished(message: any): void {
+    this.lastStop = message?.stopReason;
   }
 
   runStarted(): void {
@@ -281,6 +284,16 @@ export class PendingQuestions {
     this.host.send({ ...message, details: { ...message.details, answerId: id } }, { triggerTurn: true });
   }
 
+  /** An answer pi dropped from its queue goes into the conversation as it is. */
+  private keepUnseen(): void {
+    const dropped = this.unseen;
+    this.unseen = null;
+    if (!dropped) return;
+    try {
+      this.host.send(dropped.message, { triggerTurn: false });
+    } catch {}
+  }
+
   /** pi reports a run it could not start only to its log: the answer is kept for the next message, and the user told. */
   private notStarted(): void {
     const starting = this.starting;
@@ -340,6 +353,7 @@ export function registerQuestionHooks(pi: ExtensionAPI, questions: PendingQuesti
     return reason ? { block: true, reason } : undefined;
   });
   pi.on("agent_start", async () => questions.runStarted());
+  pi.on("turn_end", async (event: any) => questions.turnFinished(event?.message));
   pi.on("agent_settled", async (_event, ctx) => questions.settled(ctx));
   pi.on("message_start", async (event: any) => questions.messageStarted(event?.message));
   pi.on("input", async (event: any, ctx: any) => {

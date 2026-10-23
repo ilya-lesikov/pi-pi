@@ -77,8 +77,8 @@ const isPlain = (value: unknown): value is Record<string, unknown> => !!value &&
 /**
  * Applies `fix` to the places pi-ai's providers send the system prompt:
  * Anthropic's and Bedrock's `system`, the Responses and Codex `instructions`,
- * Google's `systemInstruction` (also under `config`), and a system or
- * developer message in `messages` or `input`.
+ * Google's `systemInstruction` (also under `config`), pi's own gateway's
+ * `context.systemPrompt`, and a system or developer message in `messages` or `input`.
  */
 function inSystemPositions(payload: unknown, fix: (value: unknown) => unknown): unknown {
   if (!isPlain(payload)) return payload;
@@ -89,9 +89,11 @@ function inSystemPositions(payload: unknown, fix: (value: unknown) => unknown): 
     next[key] = value;
   };
   for (const key of ["system", "instructions", "systemInstruction"]) if (key in payload) set(key, fix(payload[key]));
-  if (isPlain(payload.config) && "systemInstruction" in payload.config) {
-    const value = fix(payload.config.systemInstruction);
-    if (value !== payload.config.systemInstruction) set("config", { ...payload.config, systemInstruction: value });
+  for (const [key, field] of [["config", "systemInstruction"], ["context", "systemPrompt"]] as const) {
+    const inner = payload[key];
+    if (!isPlain(inner) || !(field in inner)) continue;
+    const value = fix(inner[field]);
+    if (value !== inner[field]) set(key, { ...inner, [field]: value });
   }
   for (const key of ["messages", "input"]) {
     const list = payload[key];

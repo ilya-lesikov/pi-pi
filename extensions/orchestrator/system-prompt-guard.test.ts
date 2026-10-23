@@ -53,6 +53,7 @@ describe("SystemPromptGuard", () => {
     expect(guard.rewrite(completions, base)).toEqual({ messages: [{ role: "developer", content: "PI-PI" }, { role: "user", content: quoted }, { role: "tool", content: base }] });
     expect(guard.rewrite({ instructions: base, input: [{ role: "user", content: base }] }, base)).toEqual({ instructions: "PI-PI", input: [{ role: "user", content: base }] });
     expect(guard.rewrite({ contents: [], config: { systemInstruction: base, temperature: 1 } }, base)).toEqual({ contents: [], config: { systemInstruction: "PI-PI", temperature: 1 } });
+    expect(guard.rewrite({ model: "m", context: { systemPrompt: base, messages: [{ role: "user", content: base }] } }, base)).toEqual({ model: "m", context: { systemPrompt: "PI-PI", messages: [{ role: "user", content: base }] } });
     expect(guard.rewrite({ messages: [{ role: "user", content: base }] }, base)).toBeUndefined();
   });
 
