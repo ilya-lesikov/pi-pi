@@ -48,6 +48,7 @@ function migrateAgentRefs(agents: Record<string, any>): boolean {
     }
   };
   visit(agents.main);
+  visit(agents.quick);
   if (isObject(agents.subagents?.simple)) Object.values(agents.subagents.simple).forEach(visit);
   if (isObject(agents.subagents?.pools)) {
     for (const pool of Object.values(agents.subagents.pools)) if (Array.isArray(pool)) pool.forEach(visit);

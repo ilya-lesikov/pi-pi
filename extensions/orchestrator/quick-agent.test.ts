@@ -140,6 +140,26 @@ describe("registerQuickAgent", () => {
     expect(stderr).toContain("zai/glm-5-air is not usable");
   });
 
+  it("exits non-zero when switching the model throws, instead of carrying on with pi's model", async () => {
+    writeProjectConfig({ model: "zai/glm-5-air", thinking: "off" });
+    const pi = makePi();
+    pi.setModel.mockRejectedValue(new Error("no API key for zai"));
+    registerQuickAgent(pi as any, "quick");
+    await expect(pi.handlers.get("session_start")!({}, makeCtx([{ provider: "zai", id: "glm-5-air" }]))).rejects.toEqual(new Exit(2));
+    expect(stderr).toContain("pi-pi: no API key for zai");
+    expect(pi.setActiveTools).not.toHaveBeenCalled();
+  });
+
+  it("exits with the provider's error as soon as the request fails, before pi retries it", async () => {
+    const pi = makePi();
+    registerQuickAgent(pi as any, "quick");
+    const messageEnd = pi.handlers.get("message_end")!;
+    await messageEnd({ message: { role: "assistant", stopReason: "stop", content: [] } });
+    await messageEnd({ message: { role: "user", stopReason: "error" } });
+    await expect(messageEnd({ message: { role: "assistant", stopReason: "error", errorMessage: "529 overloaded" } })).rejects.toEqual(new Exit(1));
+    expect(stderr).toBe("pi-pi: 529 overloaded\n");
+  });
+
   it("refuses roles other than quick, and sessions outside print and json mode", async () => {
     expect(() => registerQuickAgent(makePi() as any, "explore")).toThrow(new Exit(2));
     expect(stderr).toContain('supports only "quick", not "explore"');
