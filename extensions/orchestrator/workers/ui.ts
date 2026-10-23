@@ -45,14 +45,10 @@ export function registerWorkerUi(orchestrator: Orchestrator): void {
   on("ui_prompt_start", () => setPromptBalance(promptBalance + 1));
   on("ui_prompt_end", () => setPromptBalance(promptBalance - 1));
   // A dialog nested inside another (the agent asking while /pp is open) is
-  // not reported at all: the agent's own questions are caught by their tools.
-  on("tool_execution_start", (event) => {
-    if (event?.toolName !== "ask_user" && event?.toolName !== "confirm") return;
-    questionTools.add(String(event.toolCallId));
+  // not reported at all: the agent's own questions are followed where they open.
+  orchestrator.questions.subscribe((open) => {
+    questionOpen = open;
     refreshScreens();
-  });
-  on("tool_execution_end", (event) => {
-    if (questionTools.delete(String(event?.toolCallId))) refreshScreens();
   });
   on("session_start", () => resetScreens());
   pi.registerShortcut?.("alt+w", {
@@ -826,10 +822,10 @@ type OverlayHandle = { setHidden(hidden: boolean): void };
 /** Screen → whether reported dialogs hide it (only those opened with alt+w). */
 const screens = new Map<OverlayHandle, { followsPrompts: boolean; hidden: boolean }>();
 let promptBalance = 0;
-const questionTools = new Set<string>();
+let questionOpen = false;
 
 function shouldHide(followsPrompts: boolean): boolean {
-  return questionTools.size > 0 || (followsPrompts && promptBalance > 0);
+  return questionOpen || (followsPrompts && promptBalance > 0);
 }
 
 function refreshScreens(): void {
@@ -848,7 +844,7 @@ function setPromptBalance(next: number): void {
 
 function resetScreens(): void {
   promptBalance = 0;
-  questionTools.clear();
+  questionOpen = false;
   refreshScreens();
 }
 

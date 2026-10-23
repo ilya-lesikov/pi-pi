@@ -36,6 +36,9 @@ function stream(model: Model<any>, context: Context) {
   if (process.env.PP_FAKE_LOG) {
     void import("node:fs").then(({ appendFileSync }) => appendFileSync(process.env.PP_FAKE_LOG!, `${JSON.stringify(context.messages)}\n`));
   }
+  if (process.env.PP_FAKE_SYSTEM_LOG) {
+    void import("node:fs").then(({ appendFileSync }) => appendFileSync(process.env.PP_FAKE_SYSTEM_LOG!, `${JSON.stringify(context.systemPrompt ?? "")}\n`));
+  }
   queueMicrotask(() => {
     out.push({ type: "start", partial: message });
     out.push({ type: "done", reason: message.stopReason as any, message });

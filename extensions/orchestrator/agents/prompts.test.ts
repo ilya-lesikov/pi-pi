@@ -191,9 +191,9 @@ describe("pre-1.0 principles", () => {
   });
 
   it("exempts the write points the phase gate requires, so the rules do not conflict", () => {
-    // Phases 1-2 (answers, proposal) and a blocking question must still be
+    // Phases 1-2 (answers, proposal) and a question to the user must still be
     // able to produce text; the ban targets narration during execution.
-    expect(principlesBlock()).toContain("alongside a blocking question");
+    expect(principlesBlock()).toContain("the message that goes with a question you put to the user");
     // The reasoning belongs in that text, not stuffed into the question field:
     // the earlier "(with the answers and reasoning...)" phrasing read as a
     // licence to bundle both into the ask and write nothing at all.

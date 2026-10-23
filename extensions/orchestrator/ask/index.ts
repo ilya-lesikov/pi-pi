@@ -1,13 +1,15 @@
 import { Type } from "@sinclair/typebox";
 import { Text } from "@earendil-works/pi-tui";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { bbForms, encodeQuestions, type FormAnswer } from "../bb-forms.js";
+import { bbForms, encodeQuestions, type FormAnswer, type FormValue } from "../bb-forms.js";
 import { detectHost, fitLine } from "../host.js";
 import { askQuestion, formatOptionList, formatResponse, isCancel, isNavigate, normalizeOptions, reviewAnswers, type AskResponse, type CancelReason, type QuestionOption } from "./ui.js";
+import { ANSWER_SHOWN_TYPE, ANSWER_TYPE, NOT_SHOWN_AFTER_RUN, questionTitle, type Answer, type PendingQuestions } from "./deferred.js";
+import { renderConfirmOutcome } from "./confirm.js";
 
 export { askUser, isCancel, type AskCancel, type AskResponse, type CancelReason, type QuestionOption } from "./ui.js";
 
-type AskStatus = "answered" | "cancelled" | "unattended" | "typing_unavailable" | "incomplete";
+type AskStatus = "registered" | "answered" | "cancelled" | "unattended" | "typing_unavailable" | "incomplete";
 
 interface AskToolDetails {
   question: string;
@@ -37,13 +39,13 @@ interface AskParams extends Partial<AskItem> {
   questions?: AskItem[];
 }
 
-const DESCRIPTION = "Ask the user one focused question with optional multiple-choice answers — or several related questions via `questions`, presented one by one. NEVER bundle multiple decisions into a single question's text or options; use `questions` for a sequence instead. ALWAYS write the substantive context, reasoning, and findings as a message BEFORE the call — never call ask_user with nothing written above it. Keep each `question` SHORT — one scannable line. A question offers no options at all (a free-text answer) or at least two distinct ones. Never add an option that only declines (\"cancel\", \"no\", \"skip\") — every dialog has its own Cancel — nor one that says the user will type their own answer: the built-in \"Other…\" entry covers that. For a single yes/no decision, or to ask permission to go ahead, use confirm instead.";
+const DESCRIPTION = "Ask the user one focused question with optional multiple-choice answers — or several related questions via `questions`, presented one by one — at the end of this turn. The call does not wait: it registers the question and returns at once. Then write your final message, with the substantive context, reasoning and findings the question needs, in full markdown, and end the turn without calling another tool; the question opens under that message and the answer arrives as the next message. Text written before the call may never reach the user, so that final message must stand on its own. NEVER bundle multiple decisions into a single question's text or options; use `questions` for a sequence instead. Keep each `question` short — two or three lines at most. A question offers no options at all (a free-text answer) or at least two distinct ones. Never add an option that only declines (\"cancel\", \"no\", \"skip\") — every dialog has its own Cancel — nor one that says the user will type their own answer: the built-in \"Other…\" entry covers that. For a single yes/no decision, or to ask permission to go ahead, use confirm instead.";
 
 const PROMPT_SNIPPET = "Ask the user one short, focused question with optional multiple-choice answers to gather information interactively";
 
 const PROMPT_GUIDELINES = [
-  "Keep the `question` field SHORT — a single scannable line (ideally under ~100 chars). The user reads your detail from the message rendered above the dialogue.",
-  "ALWAYS write the substantive context as an assistant message BEFORE the ask: the question and options are intentionally terse, so the surrounding message must make them interpretable. A call with nothing written above it reaches the user as a bare demand for approval.",
+  "Keep the `question` field short — two or three lines at most. The user reads the substance in your final message, shown right above the dialog.",
+  "After ask_user returns, write the substantive context as your final message and end the turn: the question and options are intentionally terse, so that message must make them interpretable. A question with no message above it reaches the user as a bare demand for approval. Call no other tool after ask_user; they are blocked until the user answers.",
   "Give each question a `header` of one to three words, and mark the option you would pick yourself as `recommended` when you have a reasoned preference.",
   "If the user answers with a question or an objection instead of picking an option, that is not a vote: answer it in a message and end the turn there. Do not re-ask, do not reword the options, and never put the answer in the next `question` field.",
   "Use ask_user when the user's intent is ambiguous, when a decision requires explicit user input, or when multiple valid options exist. Use confirm for a plain yes/no or go-ahead decision.",
@@ -68,7 +70,7 @@ const itemFields = {
 };
 
 const PARAMETERS = Type.Object({
-  question: Type.Optional(Type.String({ description: "The question to ask the user. Keep it SHORT — one scannable line. Put detail/reasoning in your message above the dialogue, not here. Omit when using `questions`." })),
+  question: Type.Optional(Type.String({ description: "The question to ask the user. Keep it short — two or three lines at most. Put detail and reasoning in your final message, not here. Omit when using `questions`." })),
   questions: Type.Optional(Type.Array(
     Type.Object({ question: Type.String({ description: "One short, focused question — exactly one decision." }), ...itemFields }),
     { description: "Several related questions asked one by one, each with its own options. Use INSTEAD of `question` for multi-decision asks." },
@@ -144,18 +146,29 @@ function cancelledResult(shown: AskToolDetails, multi: boolean, answers: AskTool
   };
 }
 
-export function registerAskUser(pi: ExtensionAPI): void {
+const REGISTERED = "Registered: the question opens for the user when this turn ends, under your final message. Write that message now — everything the user needs to decide: what you found, the options, your recommendation — in full markdown, and end the turn. Call no tool: they are blocked until the user answers, and the answer arrives as the next message. Text you wrote before this call may not have reached the user, so the final message must stand on its own.";
+
+export function registerAskUser(pi: ExtensionAPI, questions: PendingQuestions): void {
+  const renderAnswer = (message: any, { expanded }: { expanded: boolean }, theme: any) => {
+    const details = message.details;
+    if (details?.error) return new Text(theme.fg("warning", `✗ ${details.error}`), 0, 0);
+    if (details?.tool === "confirm") return renderConfirmOutcome(details, theme);
+    if (details?.tool === "ask_user") return renderAskOutcome(details, expanded, theme);
+    return undefined;
+  };
+  pi.registerMessageRenderer?.(ANSWER_TYPE, renderAnswer);
+  pi.registerMessageRenderer?.(ANSWER_SHOWN_TYPE, renderAnswer);
   pi.registerTool({
     name: "ask_user",
     label: "Ask User",
     description: DESCRIPTION,
     promptSnippet: PROMPT_SNIPPET,
     promptGuidelines: PROMPT_GUIDELINES,
-    // Holds back the other calls of the turn, so none with side effects runs before the user has answered.
+    // Registered before the turn's later calls run, so the guard holds them back until the user has answered.
     executionMode: "sequential",
     parameters: PARAMETERS,
     prepareArguments,
-    async execute(_id, raw, signal, onUpdate, ctx) {
+    async execute(_id, raw, _signal, _onUpdate, ctx) {
       const params = raw as AskParams;
       const multi = params.questions?.length ? params.questions : undefined;
       if (!params.question && !multi) {
@@ -167,71 +180,14 @@ export function registerAskUser(pi: ExtensionAPI): void {
       const items: AskItem[] = multi ?? [params as AskItem];
       const problem = items.map((item, i) => problemWith(item, multi ? `Question ${i + 1}` : "The question")).find(Boolean);
       if (problem) return { content: text(`${problem} Nothing was shown to the user; fix the call and ask again.`), isError: true, details: { error: problem } };
-      if (signal?.aborted) {
-        return { content: text("Cancelled"), details: { ...describe(items[0]!), response: null, cancelled: true, cancelReason: "signal", status: "cancelled" } satisfies AskToolDetails };
-      }
       if (!ctx.hasUI || !ctx.ui) return unattended(items, !!multi);
-      const terminal = ctx.mode === undefined || ctx.mode === "tui";
-      const viaForm = terminal ? undefined : await askViaBbForm(ctx, items, !!multi, signal, onUpdate);
-      if (viaForm) return viaForm;
-
-      const answers: AskToolDetails[] = [];
-      let index = 0;
-      // Set while one answer is being changed from the review: back to the review after it.
-      let revising = false;
-      while (index <= items.length) {
-        if (index === items.length) {
-          if (!multi || terminal) break;
-          const verdict = await reviewAnswers(ctx as any, answers.map((answer) => `${fitLine(answer.question, 60)}: ${outcomeText(answer)}`), signal);
-          if (signal?.aborted || verdict === undefined) {
-            const summary = answers.map((answer, i) => `${i + 1}. ${answer.question}: ${outcomeText(answer)}`).join("\n");
-            const details: AskToolDetails = { ...answers[answers.length - 1]!, response: null, cancelled: true, cancelReason: signal?.aborted ? "signal" : "user", status: "cancelled", answers };
-            return { content: text(`User dismissed the final review; the answers were not submitted. ${CANCELLED_GUIDANCE}\nAnswers given before that:\n${summary}`), details };
-          }
-          if (verdict === "submit") break;
-          index = verdict;
-          revising = true;
-          continue;
-        }
-        const item = items[index]!;
-        const shown = describe(item);
-        const previous = answers[index]?.response;
-        const picked = previous?.kind === "selection" ? previous.selections.map((title) => shown.options.findIndex((o) => o.title === title)).filter((i) => i >= 0) : [];
-        onUpdate?.({
-          content: text(multi ? `Waiting for user input (${index + 1}/${items.length})...` : "Waiting for user input..."),
-          details: { ...shown, response: null, cancelled: false, ...(multi && { answers }) },
-        });
-        const result = await askQuestion(ctx as any, {
-          ...item,
-          options: shown.options,
-          signal,
-          declineNote: true,
-          paseoCombined: paseoCombines(params, item, multi),
-          ...(multi && {
-            // Forward only from an answered question, so none can be skipped.
-            navigation: { index, total: items.length, canPrev: index > 0, canNext: index < items.length - 1 && previous != null },
-            ...(picked.length ? { initialIndex: picked[0], checkedIndices: picked } : {}),
-          }),
-        });
-        if (isNavigate(result)) {
-          index += result.__navigate === "prev" ? -1 : 1;
-          revising = false;
-          continue;
-        }
-        if (result === null || isCancel(result)) {
-          const reason = isCancel(result) ? result.reason : "user";
-          const status: AskStatus = reason === "no_text" ? "typing_unavailable" : reason === "incomplete" ? "incomplete" : "cancelled";
-          const cancelled: AskToolDetails = { ...shown, response: null, cancelled: true, cancelReason: reason, status, ...(isCancel(result) && result.note ? { cancelNote: result.note } : {}) };
-          answers[index] = cancelled;
-          return cancelledResult(cancelled, !!multi, answers, index, items.length);
-        }
-        answers[index] = { ...shown, response: result, cancelled: false, status: "answered" };
-        index = revising ? items.length : index + 1;
-        revising = false;
+      const title = questionTitle(multi ? multi.map((item) => item.question).join(" / ") : items[0]!.question);
+      const registered = questions.register({ tool: "ask_user", title, form: "ask", present: (target, signal, afterRun) => present(target, params, items, multi, signal, afterRun) });
+      if (!registered) {
+        return { content: text("Not asked: another question is already waiting for the user. End the turn, and ask this one after their answer."), isError: true, details: { error: "a question is already registered" } };
       }
-      if (!multi) return { content: text(`User answered: ${formatResponse(answers[0]!.response!)}`), details: answers[0]! };
-      const summary = answers.map((answer, i) => `${i + 1}. ${answer.question}: ${formatResponse(answer.response!)}`).join("\n");
-      return { content: text(`User answered:\n${summary}`), details: { ...answers[answers.length - 1]!, answers } };
+      const details: AskToolDetails = { ...describe(items[0]!), response: null, cancelled: false, status: "registered", ...(multi ? { answers: items.map((item) => ({ ...describe(item), response: null, cancelled: false, status: "registered" as const })) } : {}) };
+      return { content: text(REGISTERED), details };
     },
     renderCall(args: any, theme) {
       const questions: any[] = Array.isArray(args.questions) ? args.questions : [];
@@ -241,38 +197,114 @@ export function registerAskUser(pi: ExtensionAPI): void {
     renderResult(result, options, theme) {
       const details = result.details as (AskToolDetails & { error?: string }) | undefined;
       if (details?.error) return new Text(theme.fg("error", `✗ ${details.error}`), 0, 0);
-      if (options.isPartial) {
-        const waiting = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n").trim();
-        return new Text(theme.fg("muted", waiting || "Waiting for user input..."), 0, 0);
-      }
       if (!details) return new Text(theme.fg("warning", "✗ cancelled"), 0, 0);
-      const line = (answer: AskToolDetails) => {
-        const subject = theme.fg("muted", fitLine(answer.header || answer.question, 60));
-        if (!answer.response) return `${theme.fg("warning", "✗")} ${subject}  ${theme.fg("warning", outcomeText(answer).replace(/^\(|\)$/g, ""))}`;
-        const r = answer.response;
-        const value = r.kind === "freeform" ? `“${r.text}”` : [...r.selections, ...(r.other ? [`“${r.other}”`] : [])].join(", ");
-        const comment = r.kind === "selection" && r.comment ? theme.fg("muted", `  “${r.comment}”`) : "";
-        return `${theme.fg("success", "✓")} ${subject}  ${theme.fg("dim", "→")}  ${theme.fg("accent", value)}${comment}`;
-      };
-      const all = details.answers?.length ? details.answers : [details];
-      let out = all.map(line).join("\n");
-      if (options.expanded && all.length === 1 && details.options.length) {
-        const chosen = new Set(details.response?.kind === "selection" ? details.response.selections : []);
-        for (const option of details.options) {
-          const marker = chosen.has(option.title) ? theme.fg("success", "●") : theme.fg("dim", "○");
-          out += `\n  ${marker} ${theme.fg("dim", option.title)}${theme.fg("dim", option.description ? ` — ${option.description}` : "")}`;
-        }
-      }
-      return new Text(out, 0, 0);
+      if (details.status === "registered") return new Text(theme.fg("muted", "asked when the turn ends"), 0, 0);
+      return renderAskOutcome(details, options.expanded, theme);
     },
   });
+}
+
+/** Every answer on a line of its own; with one question, expanded, its options with the chosen ones marked. */
+function renderAskOutcome(details: AskToolDetails, expanded: boolean, theme: any): Text {
+  const line = (answer: AskToolDetails) => {
+    const subject = theme.fg("muted", fitLine(answer.header || answer.question, 60));
+    if (!answer.response) return `${theme.fg("warning", "✗")} ${subject}  ${theme.fg("warning", outcomeText(answer).replace(/^\(|\)$/g, ""))}`;
+    const r = answer.response;
+    const value = r.kind === "freeform" ? `“${r.text}”` : [...r.selections, ...(r.other ? [`“${r.other}”`] : [])].join(", ");
+    const comment = r.kind === "selection" && r.comment ? theme.fg("muted", `  “${r.comment}”`) : "";
+    return `${theme.fg("success", "✓")} ${subject}  ${theme.fg("dim", "→")}  ${theme.fg("accent", value)}${comment}`;
+  };
+  const all = details.answers?.length ? details.answers : [details];
+  let out = all.map(line).join("\n");
+  if (expanded && all.length === 1 && details.options.length) {
+    const chosen = new Set(details.response?.kind === "selection" ? details.response.selections : []);
+    for (const option of details.options) {
+      const marker = chosen.has(option.title) ? theme.fg("success", "●") : theme.fg("dim", "○");
+      out += `\n  ${marker} ${theme.fg("dim", option.title)}${theme.fg("dim", option.description ? ` — ${option.description}` : "")}`;
+    }
+  }
+  return new Text(out, 0, 0);
+}
+
+type AskResult = { content: Array<{ type: "text"; text: string }>; details: AskToolDetails };
+
+/**
+ * The answer to deliver. A form or a dialog the user only dismissed, with no
+ * reason and nothing typed, has nothing to act on: it waits for their next message.
+ */
+function toAnswer(result: AskResult, typed = false): Answer {
+  const all = result.details.answers?.length ? result.details.answers : [result.details];
+  const dismissed = all.every((answer) => !answer.response && answer.status === "cancelled" && answer.cancelReason === "user" && !answer.cancelNote);
+  return { text: result.content[0]!.text, details: result.details as unknown as Record<string, unknown>, wake: typed || !dismissed };
+}
+
+/** Puts registered questions to the user: pi-pi's bb form, the terminal's own component, or the host's dialogs. */
+async function present(ctx: any, params: AskParams, items: AskItem[], multi: AskItem[] | undefined, signal: AbortSignal, afterRun: boolean): Promise<Answer> {
+  const terminal = ctx.mode === undefined || ctx.mode === "tui";
+  const viaForm = terminal ? undefined : await askViaBbForm(ctx, items, !!multi, signal, afterRun);
+  if (viaForm) return viaForm;
+  if (afterRun) return { text: NOT_SHOWN_AFTER_RUN, details: { error: "not shown" }, wake: false };
+
+  const answers: AskToolDetails[] = [];
+  let index = 0;
+  // Set while one answer is being changed from the review: back to the review after it.
+  let revising = false;
+  while (index <= items.length) {
+    if (index === items.length) {
+      if (!multi || terminal) break;
+      const verdict = await reviewAnswers(ctx as any, answers.map((answer) => `${fitLine(answer.question, 60)}: ${outcomeText(answer)}`), signal);
+      if (signal.aborted || verdict === undefined) {
+        const summary = answers.map((answer, i) => `${i + 1}. ${answer.question}: ${outcomeText(answer)}`).join("\n");
+        const details: AskToolDetails = { ...answers[answers.length - 1]!, response: null, cancelled: true, cancelReason: signal.aborted ? "signal" : "user", status: "cancelled", answers };
+        return toAnswer({ content: text(`User dismissed the final review; the answers were not submitted. ${CANCELLED_GUIDANCE}\nAnswers given before that:\n${summary}`), details });
+      }
+      if (verdict === "submit") break;
+      index = verdict;
+      revising = true;
+      continue;
+    }
+    const item = items[index]!;
+    const shown = describe(item);
+    const previous = answers[index]?.response;
+    const picked = previous?.kind === "selection" ? previous.selections.map((title) => shown.options.findIndex((o) => o.title === title)).filter((i) => i >= 0) : [];
+    const result = await askQuestion(ctx as any, {
+      ...item,
+      options: shown.options,
+      signal,
+      declineNote: true,
+      paseoCombined: paseoCombines(params, item, multi),
+      ...(multi && {
+        // Forward only from an answered question, so none can be skipped.
+        navigation: { index, total: items.length, canPrev: index > 0, canNext: index < items.length - 1 && previous != null },
+        ...(picked.length ? { initialIndex: picked[0], checkedIndices: picked } : {}),
+      }),
+    });
+    if (isNavigate(result)) {
+      index += result.__navigate === "prev" ? -1 : 1;
+      revising = false;
+      continue;
+    }
+    if (result === null || isCancel(result)) {
+      const reason = isCancel(result) ? result.reason : "user";
+      const status: AskStatus = reason === "no_text" ? "typing_unavailable" : reason === "incomplete" ? "incomplete" : "cancelled";
+      const cancelled: AskToolDetails = { ...shown, response: null, cancelled: true, cancelReason: reason, status, ...(isCancel(result) && result.note ? { cancelNote: result.note } : {}) };
+      answers[index] = cancelled;
+      return toAnswer(cancelledResult(cancelled, !!multi, answers, index, items.length));
+    }
+    answers[index] = { ...shown, response: result, cancelled: false, status: "answered" };
+    index = revising ? items.length : index + 1;
+    revising = false;
+  }
+  if (!multi) return toAnswer({ content: text(`User answered: ${formatResponse(answers[0]!.response!)}`), details: answers[0]! });
+  const summary = answers.map((answer, i) => `${i + 1}. ${answer.question}: ${formatResponse(answer.response!)}`).join("\n");
+  return toAnswer({ content: text(`User answered:\n${summary}`), details: { ...answers[answers.length - 1]!, answers } });
 }
 
 /**
  * Under bb with pi-pi's plugin: every question in one form. Undefined when no
  * form could be shown, and the stock dialogs ask instead.
  */
-async function askViaBbForm(ctx: any, items: AskItem[], multi: boolean, signal: AbortSignal | undefined, onUpdate: ((update: any) => void) | undefined) {
+async function askViaBbForm(ctx: any, items: AskItem[], multi: boolean, signal: AbortSignal, afterRun: boolean): Promise<Answer | undefined> {
   const forms = detectHost(ctx.mode).id === "bb" ? bbForms() : null;
   if (!forms) return undefined;
   const shown = items.map(describe);
@@ -285,13 +317,13 @@ async function askViaBbForm(ctx: any, items: AskItem[], multi: boolean, signal: 
     allowFreeform: item.allowFreeform !== false,
     allowComment: item.allowComment !== false,
   }));
-  onUpdate?.({ content: text("Waiting for user input..."), details: { ...shown[0]!, response: null, cancelled: false } });
   const encoded = encodeQuestions(questions);
   const outcome = await forms.ask({ version: 1, kind: "ask", questions: encoded.questions }, {
     title: fitLine(shown[0]!.header || (multi ? `${items.length} questions` : items[0]!.question), 160),
     signal,
-    // A reply typed in the chat answers the form's first question; the rest stay unanswered.
-    onTyped: (typed) => ({ kind: "ask", answers: [{ kind: "freeform", text: typed }] }),
+    // Inside the run, a reply typed in the chat answers the form's first question; the rest stay unanswered.
+    // After it, the reply is a prompt of its own and takes the form down.
+    ...(afterRun ? {} : { onTyped: (typed: string): FormValue => ({ kind: "ask", answers: [{ kind: "freeform", text: typed }] }) }),
   });
   if (outcome.outcome === "unavailable") return undefined;
   const also = outcome.alsoTyped ? `\nAfterwards, the user also wrote in the chat: "${outcome.alsoTyped}"` : "";
@@ -302,12 +334,14 @@ async function askViaBbForm(ctx: any, items: AskItem[], multi: boolean, signal: 
     const reason: CancelReason = outcome.outcome === "submitted" || outcome.reason === "user" ? "user" : "signal";
     const cancelled: AskToolDetails = { ...shown[0]!, response: null, cancelled: true, cancelReason: reason, status: "cancelled", ...(note ? { cancelNote: note } : {}) };
     if (outcome.outcome === "cancelled" && outcome.reason !== "user" && outcome.reason !== "signal") {
-      return { content: text(`The question was not answered: bb took the form down (${outcome.reason}). Ask it in plain prose in your reply and end the turn.`), details: cancelled };
+      // After the run, bb takes a form down for the user's Stop, among others: nothing is to start on its own then.
+      if (afterRun) return { text: `The question was not answered: bb took the form down (${outcome.reason}) after your turn had ended. Wait for the user's next message; do not ask it again unprompted.`, details: cancelled as unknown as Record<string, unknown>, wake: false };
+      return toAnswer({ content: text(`The question was not answered: bb took the form down (${outcome.reason}). Ask it in plain prose in your reply and end the turn.`), details: cancelled });
     }
     // The form is cancelled as a whole, so no question in it was answered.
-    return multi
-      ? { content: text(`User cancelled the form with all ${items.length} questions.${note ? ` Their reason: "${note}".` : ""} ${CANCELLED_GUIDANCE}${also}`), details: { ...cancelled, answers: shown.map((entry) => ({ ...entry, response: null, cancelled: true, cancelReason: reason, status: "cancelled" as const })) } }
-      : withAlso(cancelledResult(cancelled, false, [cancelled], 0, 1));
+    return toAnswer(multi
+      ? { content: text(`User cancelled the form with all ${items.length} questions.${note ? ` Their reason: "${note}".` : ""} ${CANCELLED_GUIDANCE}${also}`), details: { ...cancelled, answers: shown.map((entry) => ({ ...entry, response: null, cancelled: true, cancelReason: reason, ...(note ? { cancelNote: note } : {}), status: "cancelled" as const })) } }
+      : withAlso(cancelledResult(cancelled, false, [cancelled], 0, 1)), !!also);
   }
   if (outcome.value.kind !== "ask") return undefined;
   const given = encoded.decode(outcome.value.answers);
@@ -317,12 +351,12 @@ async function askViaBbForm(ctx: any, items: AskItem[], multi: boolean, signal: 
   });
   if (!multi) {
     const only = answers[0]!;
-    return only.response ? { content: text(`User answered: ${formatResponse(only.response)}${also}`), details: only } : withAlso(cancelledResult(only, false, [only], 0, 1));
+    return toAnswer(only.response ? { content: text(`User answered: ${formatResponse(only.response)}${also}`), details: only } : withAlso(cancelledResult(only, false, [only], 0, 1)), !!also);
   }
   // A reply typed in the chat answers only the first; say which went unanswered rather than inventing answers.
   const summary = answers.map((answer, i) => `${i + 1}. ${answer.question}: ${outcomeText(answer)}`).join("\n");
   const unanswered = answers.some((answer) => !answer.response);
-  return { content: text(`User answered:\n${summary}${unanswered ? "\nThey replied in the chat instead of answering every question; ask the rest in prose if you still need them." : ""}${also}`), details: { ...answers[answers.length - 1]!, answers } };
+  return toAnswer({ content: text(`User answered:\n${summary}${unanswered ? "\nThey replied in the chat instead of answering every question; ask the rest in prose if you still need them." : ""}${also}`), details: { ...answers[answers.length - 1]!, answers } }, !!also);
 }
 
 function toResponse(answer: FormAnswer | undefined): AskResponse | null {

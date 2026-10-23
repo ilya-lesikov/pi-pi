@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WORKER_MESSAGE_TYPE, type WorkerMessageDetails } from "./delivery.js";
 import { WorkerManager } from "./manager.js";
 import type { WorkerSession, WorkerSessionHooks, WorkerSpawnSpec } from "./types.js";
+import { PendingQuestions } from "../ask/deferred.js";
+import { EXPLAINED } from "../test-helpers.js";
 import { openWorkerPicker, openWorkerViewer, registerWorkerUi, WorkerPicker, WorkerViewer, WorkerWidget } from "./ui.js";
 
 // Colors wrap text in escape codes, so a width check proves truncation counts visible cells only.
@@ -64,6 +66,7 @@ describe("worker update renderer", () => {
     const handlers = new Map<string, () => Promise<void>>();
     const orchestrator: any = {
       workers: null,
+      questions: new PendingQuestions({ send: () => {}, prompt: () => {} }),
       pi: { registerMessageRenderer: (type: string, fn: any) => { expect(type).toBe(WORKER_MESSAGE_TYPE); render = fn; }, on: (name: string, fn: any) => handlers.set(name, fn) },
     };
     registerWorkerUi(orchestrator);
@@ -117,7 +120,7 @@ describe("worker update renderer", () => {
     const shortcuts = new Map<string, any>();
     const handlers = new Map<string, any[]>();
     const on = (event: string, handler: any) => handlers.set(event, [...(handlers.get(event) ?? []), handler]);
-    const orchestrator: any = { pi: { registerMessageRenderer: vi.fn(), on, registerShortcut: (key: string, options: any) => shortcuts.set(key, options) }, workers: setup().manager };
+    const orchestrator: any = { pi: { registerMessageRenderer: vi.fn(), on, registerShortcut: (key: string, options: any) => shortcuts.set(key, options) }, workers: setup().manager, questions: new PendingQuestions({ send: () => {}, prompt: () => {} }) };
     registerWorkerUi(orchestrator);
     let panel: { render(width: number): string[] } | null = null;
     let focus: unknown = "editor";
@@ -146,7 +149,17 @@ describe("worker update renderer", () => {
     const press = (data: string) => [...listeners].some((listener) => listener(data)?.consume);
     const ctx = { ui: { custom, onTerminalInput } };
     const lines = () => panel?.render(120).map(plain) ?? [];
-    return { orchestrator, shortcuts, custom, shown, emit, press, ctx, lines, listeners, setFocus: (next: unknown) => { focus = next; } };
+    // The agent's own question, open until the returned function answers it.
+    const askAgentQuestion = () => {
+      let answer!: () => void;
+      orchestrator.questions.register({ tool: "ask_user", title: "Pick", form: "ask", present: () => new Promise((resolve) => { answer = () => resolve({ text: "A", details: {}, wake: true }); }) });
+      const ended = orchestrator.questions.turnEnded({}, EXPLAINED);
+      return async () => {
+        answer();
+        await ended;
+      };
+    };
+    return { orchestrator, shortcuts, custom, shown, emit, press, ctx, lines, listeners, askAgentQuestion, setFocus: (next: unknown) => { focus = next; } };
   }
 
   it("makes the panel selectable in place, leaving the editor and footer where they are", async () => {
@@ -165,18 +178,19 @@ describe("worker update renderer", () => {
   });
 
   it("lets a dialog opened meanwhile have the keys, and takes them back once it closes", async () => {
-    const { shortcuts, press, ctx, lines, emit, setFocus } = screens();
+    const { shortcuts, press, ctx, lines, emit, setFocus, askAgentQuestion } = screens();
     await shortcuts.get("alt+w").handler(ctx);
+    let answer: () => Promise<void> = async () => {};
     for (const [open, close] of [
       [() => emit("ui_prompt_start", { kind: "select" }), () => emit("ui_prompt_end", { kind: "select" })],
-      [() => emit("tool_execution_start", { toolCallId: "q", toolName: "ask_user" }), () => emit("tool_execution_end", { toolCallId: "q" })],
+      [async () => { answer = askAgentQuestion(); await flush(); }, () => answer()],
       // A dialog pi reports nothing for still moves the focus off the editor.
       [() => setFocus("dialog"), () => setFocus("editor")],
     ]) {
-      open();
+      await open();
       expect(press("j")).toBe(false);
       expect(lines()[0]).toMatch(/alt\+w$/);
-      close();
+      await close();
       expect(press(KEY.down)).toBe(true);
       expect(lines()[1]).toMatch(/^▌ /);
     }
@@ -226,12 +240,13 @@ describe("worker update renderer", () => {
   });
 
   it("hides the /pp viewer for the agent's question even when pi reports no dialog for it", async () => {
-    const { orchestrator, custom, shown, emit } = screens();
+    const { orchestrator, custom, shown, askAgentQuestion } = screens();
     const viewing = openWorkerViewer(orchestrator, { ui: { custom } }, orchestrator.workers.list()[0]!.id);
     await flush();
-    emit("tool_execution_start", { toolCallId: "q", toolName: "ask_user" });
+    const answer = askAgentQuestion();
+    await flush();
     expect(shown[0]!.hidden).toBe(true);
-    emit("tool_execution_end", { toolCallId: "q", toolName: "ask_user" });
+    await answer();
     expect(shown[0]!.hidden).toBe(false);
     shown[0]!.done();
     await viewing;

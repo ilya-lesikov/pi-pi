@@ -30,6 +30,7 @@ import { registerTasks } from "./tasks/index.js";
 import { registerBashGuard } from "./bash-guard.js";
 import { registerBbBridge } from "./bb-bridge.js";
 import { registerAskUser, registerConfirm } from "./ask/index.js";
+import { registerQuestionHooks } from "./ask/deferred.js";
 import { LspManager } from "./lsp/manager.js";
 import { editDiagnostics, registerLspTool, registerLspWarmup } from "./lsp/tool.js";
 import { createWorkers, registerWorkerToolsFor, resumeInPlace, resumeOnNewRouting, WORKER_MESSAGE_TYPE, type WorkerHooks, recoveringWorkers } from "./workers/index.js";
@@ -48,7 +49,7 @@ const MAX_OBJECTIVE_CONTINUATIONS = 5;
 const CONTINUE_TRUNCATED = "[PI-PI] The previous response was truncated. Continue exactly where you stopped and complete the request.";
 const CONTINUE_EMPTY = "[PI-PI] The previous turn ended without a result. Continue with the next action and complete the request.";
 const CONTINUE_UNFINISHED = "[PI-PI] Continue where you left off and finish the request. Do not re-explain what you already did.";
-const CONTINUE_CHECK_IN = "[PI-PI] The question you ended on was put to your own model out of band, and came back as one you did not need answered — so the rule about leaving an unanswered question standing does not apply to it. Settle it under the safest reversible reading, carry on, and record the assumption in your final report. If the decision really is the user's, ask it with ask_user: prose does not hold the turn open.";
+const CONTINUE_CHECK_IN = "[PI-PI] The question you ended on was put to your own model out of band, and came back as one you did not need answered — so the rule about leaving an unanswered question standing does not apply to it. Settle it under the safest reversible reading, carry on, and record the assumption in your final report. If the decision really is the user's, put it in an ask_user call and end the turn on your explanation: a question in prose alone is not put to the user.";
 const CONTINUE_STALLED = "[PI-PI] The previous turn stalled without completing. Continue where you left off and complete the request.";
 const CONTINUE_POLICY_BLOCKED = "[PI-PI] The provider refused that request under its usage policy and returned nothing. Retrying it unchanged will be refused again — the content it objected to is still in the conversation. Carry on with the request by another route: do not reproduce, quote or reconstruct the payload it refused, and if the objectionable part was incidental to what you were doing, do the rest without it. If the whole task genuinely cannot proceed without it, say so and stop.";
 const CONTINUE_COMPACTED = "[PI-PI] Context was compacted mid-task, which cut the tool loop short. Continue exactly where you left off; do not restart the work or re-report what is already done.";
@@ -179,17 +180,19 @@ export function preloadSkillsForSpawn(orchestrator: Orchestrator, requested: unk
 }
 
 // Front-load everything that needs the user, so they are present for
-// clarification and design and absent for execution. The gate is a written
-// proposal AND an ask_user call, never one alone: prose by itself only ends the
-// turn, leaving the proposal to compete with the report of a finished one,
-// while a bare call arrives as a demand for approval of something unstated —
-// its question field is de-emphasized by design and cannot carry the substance.
+// clarification and design and absent for execution. The gate is an ask_user
+// call AND the proposal written as the turn's final message, never one alone:
+// prose by itself only ends the turn, leaving the proposal to compete with the
+// report of a finished one, while a bare call arrives as a demand for approval
+// of something unstated — its question field is de-emphasized by design and
+// cannot carry the substance. The message comes after the call because only a
+// turn's final text is sure to reach the user verbatim.
 function requestPhasesBlock(canAsk: boolean): string {
   const ask = canAsk
-    ? "Write both out as a message, then put the decision in ONE ask_user call, and WAIT for the answer — the message carries the substance, the call holds the turn open. Always both: a proposal in prose alone just ends the turn and reads as a report, while an ask_user with nothing written above it reaches the user as a bare demand for approval, since its question field is de-emphasized and cannot carry the reasoning. Never move the substance into the question field to avoid writing the message. Several decisions go in that call's questions array, which presents them one at a time, so asking sequentially costs no extra round trip. If an answer changes the shape of the solution, propose in a second call once you have it — that is a continuation of this phase, not a check-in."
+    ? "Put the decision in ONE ask_user call, then write both out as your final message and end the turn — the call registers the question and returns at once, the question opens under that message, and you continue only once the answer arrives. The message carries the substance; the call makes the turn end on a decision the user must answer. Always both: a proposal in prose alone just ends the turn and reads as a report, while an ask_user with no message reaches the user as a bare demand for approval, since its question field is de-emphasized and cannot carry the reasoning. Never move the substance into the question field to avoid writing the message. Several decisions go in that call's questions array, which presents them one at a time, so asking sequentially costs no extra round trip. If an answer changes the shape of the solution, propose in a second call once you have it — that is a continuation of this phase, not a check-in."
     : "State both and stop; you have no ask_user tool, so you cannot hold the turn open — do not start implementing on an unanswered question.";
   const raise = canAsk
-    ? "When a decision is genuinely the user's, put it in an ask_user call."
+    ? "When a decision is genuinely the user's, put it in an ask_user call and end the turn on your explanation."
     : "When a decision is genuinely the user's, state it and stop.";
   return [
     "<request_phases>",
@@ -400,13 +403,11 @@ function registerLifecycle(orchestrator: Orchestrator): void {
     if (event?.toolName === "edit" || event?.toolName === "write") orchestrator.requestHadEdit = true;
     if (event?.toolName === "edit" || event?.toolName === "write" || event?.toolName === "Agent") orchestrator.requestHadFileMutation = true;
     orchestrator.mainTurnLastActivity = Date.now();
-    if (event?.toolName === "ask_user" || event?.toolName === "confirm") orchestrator.interactivePromptOpen = true;
   });
   pi.on("tool_execution_update", () => { orchestrator.mainTurnLastActivity = Date.now(); });
-  pi.on("tool_execution_end", (event: any) => {
+  pi.on("tool_execution_end", () => {
     orchestrator.mainTurnToolInFlight = Math.max(0, orchestrator.mainTurnToolInFlight - 1);
     orchestrator.mainTurnLastActivity = Date.now();
-    if (event?.toolName === "ask_user" || event?.toolName === "confirm") orchestrator.interactivePromptOpen = false;
   });
   pi.on("message_update", () => { orchestrator.mainTurnLastActivity = Date.now(); });
   // The exact messages the turn ran with, so a continuation check can replay it
@@ -660,8 +661,9 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
   registerWorkerToolsFor(orchestrator, workerHooks);
   registerWorkerUi(orchestrator);
   registerBbBridge(orchestrator, registerTasks(pi, () => orchestrator.workerWidget?.restack()));
-  registerAskUser(pi);
-  registerConfirm(pi);
+  registerAskUser(pi, orchestrator.questions);
+  registerConfirm(pi, orchestrator.questions);
+  registerQuestionHooks(pi, orchestrator.questions);
   registerBashGuard(pi, () => (orchestrator.config?.performance?.internals?.bashTimeout ?? 0) / 1000);
   registerLspTool(pi, () => orchestrator.lsp);
   registerLspWarmup(pi, () => orchestrator.lsp, () => orchestrator.config?.lsp.diagnosticsAfterEdit ?? false);
@@ -866,6 +868,8 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
     const providerFailure = message?.stopReason === "error"
       && (isRateLimitError(message?.errorMessage) || isProviderOutage(message?.errorMessage) || isAuthError(message?.errorMessage));
     if (!providerFailure) await orchestrator.restoreMainRouting(ctx);
+    // A turn that ended on a question waits for the user: nothing holds it or continues it.
+    if (await orchestrator.questions.turnEnded(ctx, message)) return;
     if (message?.stopReason === "error" && isRateLimitError(message?.errorMessage)) {
       takeOverMainRateLimit(ctx, message, await handleMainRateLimit(orchestrator, ctx, mainSpecOf(message, ctx), message?.errorMessage));
       return;

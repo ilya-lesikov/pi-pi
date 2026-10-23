@@ -37,9 +37,9 @@ describe("MainStatusTracker", () => {
     let waits = 0;
     const { tracker, fire, advance } = tracked({ holdingWorkers: () => holding, activeWaits: () => waits });
     fire("agent_start");
-    fire("tool_execution_start", { toolCallId: "a", toolName: "ask_user" });
+    tracker.dialogOpened();
     expect(tracker.current()).toMatchObject({ text: "Waiting for your answer", level: "attention" });
-    fire("tool_execution_end", { toolCallId: "a", toolName: "ask_user" });
+    tracker.dialogClosed();
     fire("tool_execution_start", { toolCallId: "w", toolName: "agent_wait" });
     waits = 2;
     expect(tracker.current().text).toBe("Waiting on 2 workers");
@@ -63,18 +63,21 @@ describe("MainStatusTracker", () => {
     const { tracker, fire, advance } = tracked();
     fire("agent_start");
     fire("tool_execution_start", { toolCallId: "b", toolName: "bash", args: { command: "make" } });
-    fire("tool_execution_start", { toolCallId: "a", toolName: "ask_user" });
+    tracker.dialogOpened();
     advance(5_000);
+    // pi reports the dialog the question opens as well.
     fire("ui_prompt_start", {});
     expect(tracker.current().since).toBe(tracker.clock() - 5_000);
-    fire("tool_execution_end", { toolCallId: "a", toolName: "ask_user" });
+    fire("ui_prompt_end", {});
+    expect(tracker.current().text).toBe("Waiting for your answer");
+    tracker.dialogClosed();
     expect(tracker.current().text).toBe("Running bash");
   });
 
   it("keeps waiting on the user while a question is open, whatever starts beside it", () => {
     const { tracker, fire } = tracked();
     fire("agent_start");
-    fire("tool_execution_start", { toolCallId: "a", toolName: "ask_user" });
+    tracker.dialogOpened();
     fire("tool_execution_start", { toolCallId: "b", toolName: "bash", args: { command: "make" } });
     expect(tracker.current()).toMatchObject({ text: "Waiting for your answer", level: "attention" });
   });
@@ -83,7 +86,7 @@ describe("MainStatusTracker", () => {
     const { tracker, fire } = tracked();
     fire("agent_start");
     fire("tool_execution_start", { toolCallId: "b", toolName: "bash", args: { command: "make" } });
-    fire("tool_execution_start", { toolCallId: "a", toolName: "ask_user" });
+    tracker.dialogOpened();
     fire("tool_execution_end", { toolCallId: "b", toolName: "bash" });
     expect(tracker.current()).toMatchObject({ text: "Waiting for your answer", level: "attention" });
   });

@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FormSpec as PluginFormSpec, FormValue as PluginFormValue } from "../../bb/forms.js";
 import { BbForms, resetBbForms, type FormSpec, type FormValue } from "./bb-forms.js";
-import { registerAskUser } from "./ask/index.js";
-import { registerConfirm } from "./ask/confirm.js";
+import { EXPLAINED, questionTools } from "./test-helpers.js";
 
 // The plugin keeps its own copy of the form types; these fail to compile when the two drift apart.
 const specForPlugin = (spec: FormSpec): PluginFormSpec => spec;
@@ -11,7 +10,7 @@ const valueFromPlugin = (value: PluginFormValue): FormValue => value;
 interface Call { method: string; body: any }
 
 /** A fake of the plugin's RPC: `answer` decides each form_poll. */
-function plugin(answer: (call: Call, polls: number) => any, options: { missing?: boolean; refuse?: boolean } = {}) {
+function plugin(answer: (call: Call, polls: number) => any, options: { missing?: boolean; refuse?: boolean; kinds?: string[] } = {}) {
   const calls: Call[] = [];
   let polls = 0;
   const fetch = vi.fn(async (url: string, init: any) => {
@@ -23,6 +22,7 @@ function plugin(answer: (call: Call, polls: number) => any, options: { missing?:
     let result: any = { ok: true };
     if (method === "form_poll") result = answer({ method, body }, ++polls);
     if (method === "form_cancel_session") result = { cancelled: 0 };
+    if (method === "capabilities" && options.kinds) result = { kinds: options.kinds };
     return new Response(JSON.stringify({ ok: true, result }), { status: 200, headers: { "content-type": "application/json" } });
   });
   const forms = new BbForms({ serverUrl: "http://bb.test", threadId: "thr_1", fetch: fetch as any, sleep: async () => {} });
@@ -270,17 +270,11 @@ describe("ask_user and confirm under bb", () => {
   function tools(forms: BbForms) {
     process.env.BB_THREAD_ID = "thr_1";
     resetBbForms(forms);
-    const registered = new Map<string, any>();
-    const pi: any = { registerTool: (tool: any) => registered.set(tool.name, tool) };
-    registerAskUser(pi);
-    registerConfirm(pi);
+    const asking = questionTools();
     const ui = { select: vi.fn(), confirm: vi.fn(async () => true), input: vi.fn(), notify: vi.fn() };
     const ctx = { hasUI: true, mode: "rpc", ui, isIdle: () => false };
-    const run = (name: string, params: any) => {
-      const tool = registered.get(name)!;
-      return tool.execute("id", tool.prepareArguments ? tool.prepareArguments(params) : params, undefined, undefined, ctx);
-    };
-    return { run, ui };
+    const run = (name: string, params: any) => asking.run(name, params, ctx);
+    return { run, ui, ctx, asking };
   }
 
   const text = (result: any) => result.content.map((part: any) => part.text).join("");
@@ -294,7 +288,7 @@ describe("ask_user and confirm under bb", () => {
     ] });
     expect(text(result)).toBe("User answered:\n1. Checks?: Unit, Scan — fast first\n2. When?: Friday");
     expect(ui.select).not.toHaveBeenCalled();
-    expect(calls[0]!.body.form.questions[0]).toEqual({ question: "Checks?", header: "Checks", options: [{ title: "Unit", description: "fast" }, { title: "Lint" }, { title: "Scan" }], recommended: "Unit", allowMultiple: true, allowFreeform: true, allowComment: true });
+    expect(calls.find((call) => call.method === "form_open")!.body.form.questions[0]).toEqual({ question: "Checks?", header: "Checks", options: [{ title: "Unit", description: "fast" }, { title: "Lint" }, { title: "Scan" }], recommended: "Unit", allowMultiple: true, allowFreeform: true, allowComment: true });
   });
 
   it("reports a decline with its reason, as a cancel", async () => {
@@ -335,7 +329,7 @@ describe("ask_user and confirm under bb", () => {
     const { run, ui } = tools(forms);
     const result = await run("confirm", { question: "Drop the table?", detail: "prod", danger: true });
     expect(text(result)).toMatch(/^User declined: no\. They added: "not today"\./);
-    expect(calls[0]!.body.form).toEqual({ version: 1, kind: "confirm", question: "Drop the table?", detail: "prod", danger: true });
+    expect(calls.find((call) => call.method === "form_open")!.body.form).toEqual({ version: 1, kind: "confirm", question: "Drop the table?", detail: "prod", danger: true });
     expect(ui.confirm).not.toHaveBeenCalled();
   });
 
@@ -361,5 +355,112 @@ describe("ask_user and confirm under bb", () => {
       });
       expect(text(await tools(forms).run(tool, params))).toMatch(expected);
     }
+  });
+
+  it("waits for the run to end before showing the form, since bb draws the final message only then", async () => {
+    const { forms, calls } = plugin(() => ({ state: "submitted", value: { kind: "ask", answers: [{ kind: "selection", selections: ["B"] }] } }), { kinds: ["ask", "confirm"] });
+    const { ctx, asking } = tools(forms);
+    const tool = asking.registered.get("ask_user");
+    await tool.execute("id", tool.prepareArguments({ question: "Pick", options: ["A", "B"] }), undefined, undefined, ctx);
+    expect(await asking.questions.turnEnded(ctx, EXPLAINED)).toBe(true);
+    expect(calls.some((call) => call.method === "form_open")).toBe(false);
+    expect(asking.questions.waiting).toBe(true);
+    asking.questions.settled(ctx);
+    await vi.waitFor(() => expect(asking.prompts).toEqual(["User answered: B"]));
+    // The answer starts the next run as its prompt; the chat shows it through a message the model does not get.
+    expect(asking.sent).toEqual([{ message: expect.objectContaining({ customType: "pp-answer-shown", content: "User answered: B", display: true }), options: { deliverAs: "nextTurn", triggerTurn: false } }]);
+  });
+
+  it("after the run, lets a reply typed in the chat through to the agent and takes the form down", async () => {
+    const { fetch, calls } = plugin(() => ({ state: "pending" }), { kinds: ["ask", "confirm"] });
+    // Polls that wait, so the form stays up while the reply arrives.
+    const forms = new BbForms({ serverUrl: "http://bb.test", threadId: "thr_1", fetch: fetch as any, sleep: () => new Promise((resolve) => setTimeout(resolve, 1)) });
+    const { ctx, asking } = tools(forms);
+    const tool = asking.registered.get("confirm");
+    await tool.execute("id", { question: "Go?" }, undefined, undefined, ctx);
+    await asking.questions.turnEnded(ctx, EXPLAINED);
+    asking.questions.settled(ctx);
+    await vi.waitFor(() => expect(calls.some((call) => call.method === "form_poll")).toBe(true));
+    expect(forms.takeTyped("yes, and also bump the version")).toBe(false);
+    asking.questions.userWrote(false);
+    await vi.waitFor(() => expect(calls.some((call) => call.method === "form_cancel")).toBe(true));
+    await vi.waitFor(() => expect(asking.questions.open).toBe(false));
+    expect(asking.sent).toEqual([]);
+  });
+
+  function gated(kinds: string[]) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { fetch: base, calls } = plugin(() => ({ state: "submitted", value: { kind: "confirm", decision: "yes" } }), { kinds });
+    const fetch = vi.fn(async (url: string, init: any) => {
+      if (String(url).endsWith("/capabilities")) await gate;
+      return base(url, init);
+    });
+    const forms = new BbForms({ serverUrl: "http://bb.test", threadId: "thr_1", fetch: fetch as any, sleep: async () => {} });
+    return { forms, calls, release };
+  }
+
+  it("does not show a question whose run the user stopped while the plugin was being asked", async () => {
+    const { forms, calls, release } = gated(["ask", "confirm"]);
+    const { ctx, asking } = tools(forms);
+    const controller = new AbortController();
+    const turnCtx = { ...ctx, signal: controller.signal };
+    await asking.registered.get("confirm").execute("id", { question: "Go?" }, undefined, undefined, ctx);
+    const ended = asking.questions.turnEnded(turnCtx, EXPLAINED);
+    controller.abort();
+    release();
+    expect(await ended).toBe(true);
+    asking.questions.settled(turnCtx);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(asking.questions.waiting).toBe(false);
+    expect(calls.some((call) => call.method === "form_open")).toBe(false);
+    expect(asking.sent).toEqual([]);
+  });
+
+  it("lets a message the user sent while the turn ended run first, and keeps the question for the turn after it", async () => {
+    const { forms, calls, release } = gated(["input"]);
+    const { ctx, asking } = tools(forms);
+    let queued = false;
+    const turnCtx = { ...ctx, hasPendingMessages: () => queued };
+    await asking.registered.get("confirm").execute("id", { question: "Go?" }, undefined, undefined, ctx);
+    const ended = asking.questions.turnEnded(turnCtx, EXPLAINED);
+    queued = true;
+    asking.questions.userWrote(true);
+    release();
+    expect(await ended).toBe(true);
+    expect(asking.questions.waiting).toBe(true);
+    expect(calls.some((call) => call.method === "form_open")).toBe(false);
+    queued = false;
+    expect(await asking.questions.turnEnded(turnCtx, EXPLAINED)).toBe(true);
+    expect(asking.sent[0]!.message.content).toMatch(/^User confirmed: yes/);
+  });
+
+  it("after the run, starts nothing when bb takes the form down, and does not fall back to bb's dialogs", async () => {
+    for (const [poll, missingForm] of [[() => ({ state: "cancelled", reason: "thread-stopped" }), false], [() => ({ state: "pending" }), true]] as const) {
+      const { fetch: base } = plugin(poll, { kinds: ["ask", "confirm"] });
+      // The plugin answers what it can show, then is gone when the form opens.
+      const fetch = vi.fn(async (url: string, init: any) => (missingForm && String(url).endsWith("/form_open") ? new Response("{}", { status: 404 }) : base(url, init)));
+      const forms = new BbForms({ serverUrl: "http://bb.test", threadId: "thr_1", fetch: fetch as any, sleep: async () => {} });
+      const { ctx, asking, ui } = tools(forms);
+      await asking.registered.get("confirm").execute("id", { question: "Go?" }, undefined, undefined, ctx);
+      await asking.questions.turnEnded(ctx, EXPLAINED);
+      asking.questions.settled(ctx);
+      await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
+      expect(asking.sent[0]!.options).toEqual({ triggerTurn: false });
+      expect(asking.sent[0]!.message.content).toMatch(missingForm ? /could not be shown.*wait for their next message/ : /bb took the question down \(thread-stopped\) after your turn had ended\. Do not do it/);
+      expect(asking.prompts).toEqual([]);
+      expect(ui.confirm).not.toHaveBeenCalled();
+      expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/form_open"))).toBe(true);
+    }
+  });
+
+  it("asks inside the run under bb when the plugin cannot show the form", async () => {
+    const { forms } = plugin(() => ({ state: "pending" }), { missing: true });
+    const { ctx, asking, ui } = tools(forms);
+    ui.select.mockResolvedValueOnce("B" as never);
+    const tool = asking.registered.get("ask_user");
+    await tool.execute("id", tool.prepareArguments({ question: "Pick", options: ["A", "B"] }), undefined, undefined, ctx);
+    expect(await asking.questions.turnEnded(ctx, EXPLAINED)).toBe(true);
+    expect(asking.sent[0]!.message.content).toBe("User answered: B");
   });
 });

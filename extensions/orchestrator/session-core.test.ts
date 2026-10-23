@@ -190,13 +190,15 @@ describe("session-first core", () => {
     expect(prompt).toContain("Never end a turn with a question you would proceed without an answer to");
     // The proposal blocks, and it blocks via ask_user — a prose-only stop is
     // nudged back into work by the continuation handler, so it cannot gate.
-    expect(prompt).toContain("WAIT for the answer");
-    // ...but the call alone cannot gate either: with nothing written above it,
-    // the de-emphasized question field is left carrying the whole proposal and
-    // the user sees a bare demand for approval. Both, always.
-    expect(prompt).toContain("Write both out as a message");
+    expect(prompt).toContain("you continue only once the answer arrives");
+    // ...but the call alone cannot gate either: with no message, the
+    // de-emphasized question field is left carrying the whole proposal and
+    // the user sees a bare demand for approval. Both, always — and the message
+    // comes after the call, as the turn's final text, the only text sure to
+    // reach the user verbatim.
+    expect(prompt).toContain("Put the decision in ONE ask_user call, then write both out as your final message and end the turn");
     expect(prompt).toContain("a proposal in prose alone just ends the turn");
-    expect(prompt).toContain("an ask_user with nothing written above it");
+    expect(prompt).toContain("an ask_user with no message reaches the user as a bare demand for approval");
     expect(prompt).toContain("Never move the substance into the question field");
     // A question can also arrive as the freeform answer to your own ask_user;
     // the observed failure was answering it with another ask_user, four times
@@ -1047,21 +1049,60 @@ describe("session-first core", () => {
     expect(pi.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ customType: "pi-pi-worker" }), { triggerTurn: true });
   });
 
-  it("marks ask_user execution as waiting, suppresses recovery, and clears abnormal terminal state", async () => {
+  it("marks an open question as waiting, suppresses recovery, and clears abnormal terminal state", async () => {
     const pi = makePi();
     const orchestrator = new Orchestrator(pi);
     orchestrator.config = normalizeConfigDurations(getDefaultConfig());
     registerEventHandlers(orchestrator);
     const ctx = { ui: { notify: vi.fn() } };
+    let answer!: () => void;
+    const question = { tool: "ask_user" as const, title: "Pick", form: "ask" as const, present: () => new Promise<any>((resolve) => { answer = () => resolve({ text: "A", details: {}, wake: true }); }) };
     await emit(pi, "turn_start", {}, ctx);
-    await emit(pi, "tool_execution_start", { toolName: "ask_user" }, ctx);
-    expect(orchestrator.interactivePromptOpen).toBe(true);
+    orchestrator.questions.register(question);
+    const ended = emit(pi, "turn_end", { message: { stopReason: "stop", content: [{ type: "text", text: "Here is why." }] } }, ctx);
+    await vi.waitFor(() => expect(orchestrator.interactivePromptOpen).toBe(true));
     expect(isMainTurnStalled(orchestrator, Date.now() + orchestrator.config.performance.internals.mainTurnStale)).toBe(false);
-    await emit(pi, "turn_end", { message: { stopReason: "aborted", content: [] } }, ctx);
+    answer();
+    await ended;
     expect(orchestrator.interactivePromptOpen).toBe(false);
-    await emit(pi, "tool_execution_start", { toolName: "ask_user" }, ctx);
+    orchestrator.questions.register(question);
+    void emit(pi, "turn_end", { message: { stopReason: "stop", content: [{ type: "text", text: "Here is why." }] } }, ctx);
+    await vi.waitFor(() => expect(orchestrator.interactivePromptOpen).toBe(true));
     await emit(pi, "session_shutdown", {}, ctx);
     expect(orchestrator.interactivePromptOpen).toBe(false);
+  });
+
+  it("ends a turn on its registered question: the answer goes into the run, and nothing continues or holds it", async () => {
+    const pi = makePi();
+    const orchestrator = new Orchestrator(pi);
+    orchestrator.cwd = "/tmp/project";
+    orchestrator.config = normalizeConfigDurations(getDefaultConfig());
+    registerEventHandlers(orchestrator);
+    // Without the question, this turn's model would be asked whether the work is unfinished, and say it is.
+    const complete = vi.fn(async (_model: any, _context: any) => ({ content: [{ type: "text", text: "YES" }] }));
+    const ctx = {
+      cwd: orchestrator.cwd,
+      mode: "rpc",
+      signal: new AbortController().signal,
+      model: { provider: "test", id: "model" },
+      modelRegistry: { complete },
+      isIdle: () => true,
+      getContextUsage: () => null,
+      getSystemPrompt: () => "system",
+      ui: { notify: vi.fn() },
+    };
+    await emit(pi, "before_agent_start", { prompt: "Implement the change" }, ctx);
+    await emit(pi, "turn_start", {}, ctx);
+    await emit(pi, "tool_execution_start", { toolName: "edit" }, ctx);
+    await emit(pi, "tool_execution_end", { toolName: "edit" }, ctx);
+    await emit(pi, "turn_end", { message: { stopReason: "toolUse", content: [{ type: "toolCall", name: "edit" }] } }, ctx);
+    await emit(pi, "turn_start", {}, ctx);
+    orchestrator.questions.register({ tool: "confirm", title: "Drop the table?", form: "confirm", present: async () => ({ text: "User confirmed: yes.", details: { decision: "yes" }, wake: true }) });
+    await emit(pi, "turn_end", { message: { stopReason: "stop", content: [{ type: "text", text: "I changed the schema; next I will drop the old table." }] } }, ctx);
+    expect(complete).not.toHaveBeenCalled();
+    expect(pi.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ customType: "pp-answer", content: "User confirmed: yes.", display: true }), { deliverAs: "followUp", triggerTurn: true });
+    expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+    expect(pi.sendUserMessage).not.toHaveBeenCalled();
   });
 
   it("resumes an unfinished turn through a hidden message and resets on genuine user input", async () => {

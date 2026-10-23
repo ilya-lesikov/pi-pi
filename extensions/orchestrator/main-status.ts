@@ -111,6 +111,22 @@ export class MainStatusTracker {
     this.set({ kind: "paused", since: this.now(), why, until });
   }
 
+  /** A dialog opened: pi's own, or a question pi-pi shows without one (its bb form). */
+  dialogOpened(): void {
+    if (this.dialogs++ > 0 || this.state.kind === "waiting_user") return;
+    this.underneath = this.state;
+    this.set({ kind: "waiting_user", since: this.now() });
+  }
+
+  dialogClosed(): void {
+    this.activity();
+    this.dialogs = Math.max(0, this.dialogs - 1);
+    if (this.dialogs > 0 || this.state.kind !== "waiting_user") return;
+    const back = this.underneath;
+    this.underneath = null;
+    if (back) this.set(back.kind === "idle" ? back : { ...back, since: this.now() } as State);
+  }
+
   register(pi: ExtensionAPI): void {
     const on = pi.on.bind(pi) as (event: string, handler: (event: any, ctx: any) => unknown) => void;
     on("agent_start", (_event, ctx) => {
@@ -135,7 +151,6 @@ export class MainStatusTracker {
       this.activity();
       const name = String(event?.toolName ?? "a tool");
       this.tools.set(String(event?.toolCallId ?? name), name);
-      if (name === "ask_user" || name === "confirm") return this.set({ kind: "waiting_user", since: this.now() });
       if (this.state.kind === "waiting_user") {
         // What the dialog covers moves on; it shows again when the dialog closes.
         if (this.underneath) this.underneath = { kind: "tool", since: this.now(), label: this.tools.size === 1 ? name : `${this.tools.size} tools` };
@@ -149,10 +164,6 @@ export class MainStatusTracker {
       this.activity();
       this.tools.delete(String(event?.toolCallId ?? event?.toolName));
       if (this.tools.size) {
-        // An answered question leaves the tools that ran beside it; a question
-        // still open keeps the status on the user.
-        const asking = [...this.tools.values()].some((name) => name === "ask_user" || name === "confirm");
-        if (asking) return;
         // A dialog another tool opened is still up: what it covers moves on.
         if (this.state.kind === "waiting_user" && this.underneath) {
           if (this.underneath.kind === "tool") this.underneath = { ...this.underneath, label: this.tools.size === 1 ? [...this.tools.values()][0]! : `${this.tools.size} tools` };
@@ -176,19 +187,8 @@ export class MainStatusTracker {
     // when it closes the agent is back to whatever it was doing before.
     // pi reports each dialog's start and end in microtasks of their own, so
     // one dialog's end can arrive after the next one's start: count them.
-    on("ui_prompt_start", () => {
-      if (this.dialogs++ > 0 || this.state.kind === "waiting_user") return;
-      this.underneath = this.state;
-      this.set({ kind: "waiting_user", since: this.now() });
-    });
-    on("ui_prompt_end", () => {
-      this.activity();
-      this.dialogs = Math.max(0, this.dialogs - 1);
-      if (this.dialogs > 0 || this.state.kind !== "waiting_user") return;
-      const back = this.underneath;
-      this.underneath = null;
-      if (back) this.set(back.kind === "idle" ? back : { ...back, since: this.now() } as State);
-    });
+    on("ui_prompt_start", () => this.dialogOpened());
+    on("ui_prompt_end", () => this.dialogClosed());
     // A /compact typed while idle ends idle; one pi runs mid-run goes back to the run.
     on("session_before_compact", () => {
       if (this.state.kind !== "compacting") this.underneath = this.state;

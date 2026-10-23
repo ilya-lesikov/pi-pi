@@ -3,7 +3,7 @@
 // same way; bb draws the card around it, with the title.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
-import { experimental_useQuestionFormHost, type ExperimentalQuestionShortcut, type PluginPendingInteractionProps } from "@get-bb/plugin-sdk/app";
+import { experimental_useQuestionFormHost, Markdown, type ExperimentalQuestionShortcut, type PluginPendingInteractionProps } from "@get-bb/plugin-sdk/app";
 import { FORM_VERSION, type FormAnswer, type FormQuestion, type FormSpec, type FormValue } from "./forms";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -263,7 +263,7 @@ function ConfirmForm({ spec, onSubmit, onCancel }: { spec: Extract<FormSpec, { k
   return (
     <div>
       <div className="whitespace-pre-wrap break-words font-medium text-foreground">{spec.question}</div>
-      {spec.detail ? <div className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{spec.detail}</div> : null}
+      {spec.detail ? <Markdown content={spec.detail} className="mt-1 max-h-60 overflow-y-auto break-words text-muted-foreground" /> : null}
       {spec.danger ? (
         <div className="mt-1 flex items-center gap-1.5 text-destructive">
           <Icon name="TriangleAlert" className="size-3.5" />
@@ -307,7 +307,7 @@ function WorkerQuestionForm({ spec, onSubmit, onCancel }: { spec: Extract<FormSp
   return (
     <div>
       <div className="text-muted-foreground">{spec.workerLabel} · {spec.workerId}</div>
-      <div className="mt-1 max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-foreground">{spec.question}</div>
+      <Markdown content={spec.question} className="mt-1 max-h-60 overflow-y-auto break-words text-foreground" />
       <TextArea value={text} placeholder="Your answer for the worker…" label="Answer" onChange={setText} onSubmit={send} />
       <div className="mt-1 text-muted-foreground">The agent sees this question too.</div>
       <div className="mt-2 flex items-center justify-between gap-2">

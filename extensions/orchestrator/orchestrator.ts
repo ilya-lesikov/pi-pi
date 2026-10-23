@@ -14,6 +14,7 @@ import type { WorkerDelivery } from "./workers/delivery.js";
 import type { TranscriptStore } from "./workers/transcripts.js";
 import { WorkerHold } from "./workers/hold.js";
 import { MainStatusTracker } from "./main-status.js";
+import { PendingQuestions } from "./ask/deferred.js";
 import type { WorkerManager } from "./workers/manager.js";
 import type { WorkerSessionFactory } from "./workers/types.js";
 import type { WorkerWidget } from "./workers/ui.js";
@@ -55,6 +56,11 @@ export class Orchestrator {
   mainStatus = new MainStatusTracker({
     holdingWorkers: () => (this.holdingRun ? this.workers?.active().length ?? 0 : 0),
     activeWaits: () => this.workers?.list().filter((record) => record.waitHolds > 0 && record.status === "running").length ?? 0,
+  });
+  /** ask_user and confirm questions waiting for the end of the turn, or open. */
+  questions = new PendingQuestions({
+    send: (message, options) => this.pi.sendMessage(message as any, options as any),
+    prompt: (text) => this.pi.sendUserMessage(text, { deliverAs: "followUp" }),
   });
   /** Where the root session's workers write their transcripts; null without a session id. */
   workerTranscripts: TranscriptStore | null = null;
@@ -138,6 +144,11 @@ export class Orchestrator {
 
   constructor(readonly pi: ExtensionAPI) {
     Orchestrator.current = this;
+    this.questions.subscribe((open) => {
+      this.interactivePromptOpen = open;
+      if (open) this.mainStatus.dialogOpened();
+      else this.mainStatus.dialogClosed();
+    });
   }
 
   get interactivePromptOpen(): boolean {

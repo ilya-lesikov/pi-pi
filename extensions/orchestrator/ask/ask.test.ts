@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { registerAskUser } from "./index.js";
-import { registerConfirm } from "./confirm.js";
 import { askQuestion, askUser, isCancel } from "./ui.js";
+import { ANSWER_TYPE, PendingQuestions, registerQuestionHooks } from "./deferred.js";
 import { attachHost } from "../notices.js";
+import { EXPLAINED, questionTools } from "../test-helpers.js";
 
 const UP = "\x1b[A";
 const DOWN = "\x1b[B";
@@ -60,13 +60,11 @@ function fakeUI(script: Script, extra: Record<string, any> = {}) {
 }
 
 function harness(script: Script, extra: Record<string, any> = {}, ctxExtra: Record<string, any> = {}) {
-  let tool: any;
-  registerAskUser({ registerTool: (t: any) => (tool = t) } as any);
+  const tools = questionTools();
   const { ui, frames } = fakeUI(script, extra);
   const ctx = { hasUI: true, ui, ...ctxExtra };
-  const updates: any[] = [];
-  const run = (params: any, signal?: AbortSignal) => tool.execute("id", tool.prepareArguments(params), signal, (u: any) => updates.push(u), ctx);
-  return { tool, ui, frames, ctx, run, updates };
+  const run = (params: any, signal?: AbortSignal) => tools.run("ask_user", params, ctx, { signal });
+  return { tool: tools.registered.get("ask_user"), ui, frames, ctx, run };
 }
 
 const text = (result: any) => result.content[0].text as string;
@@ -179,11 +177,22 @@ describe("ask_user in the terminal", () => {
     for (const line of frames[0]!) expect(visibleWidth(line)).toBeLessThanOrEqual(100);
   });
 
-  it("cancels with reason signal when aborted while open, and before opening", async () => {
+  it("delivers nothing when the run is aborted while the question is open, or before it opens", async () => {
     const controller = new AbortController();
-    const { run } = harness(() => controller.abort());
-    expect((await run({ question: "Pick", options: ["A", "B"] }, controller.signal)).details).toMatchObject({ cancelled: true, cancelReason: "signal" });
-    expect((await harness(() => {}).run({ question: "Pick", options: ["A", "B"] }, controller.signal)).details.cancelReason).toBe("signal");
+    const open = harness(() => controller.abort());
+    expect(await open.run({ question: "Pick", options: ["A", "B"] }, controller.signal)).toBeNull();
+    const before = harness(() => {});
+    expect(await before.run({ question: "Pick", options: ["A", "B"] }, controller.signal)).toBeNull();
+  });
+
+  it("wakes the agent with an answer or a reason, and leaves a bare dismissal for the user's next message", async () => {
+    const answered = await harness((c) => c.press(ENTER)).run({ question: "Pick", options: ["A", "B"] });
+    expect(answered.delivery).toEqual({ deliverAs: "followUp", triggerTurn: true });
+    const dismissed = await harness((c) => c.press(ESC, ESC)).run({ question: "Pick", options: ["A", "B"] });
+    // Into the conversation at once without starting anything, so whatever runs next sees it.
+    expect(dismissed.delivery).toEqual({ triggerTurn: false });
+    const reasoned = await harness((c) => c.press(ESC, ..."why", ENTER)).run({ question: "Pick", options: ["A", "B"] });
+    expect(reasoned.delivery).toEqual({ deliverAs: "followUp", triggerTurn: true });
   });
 });
 
@@ -205,8 +214,7 @@ describe("ask_user validation", () => {
 
 describe("ask_user without a UI", () => {
   it("returns every question with full options and asks the model to proceed on stated assumptions", async () => {
-    let tool: any;
-    registerAskUser({ registerTool: (t: any) => (tool = t) } as any);
+    const tool = questionTools().registered.get("ask_user");
     const result = await tool.execute("id", tool.prepareArguments({ questions: [
       { question: "Strategy?", options: [{ title: "Rolling", description: "default" }, "Canary"], recommended: "Canary" },
       { question: "Checks?", options: ["Unit", "Lint"], allowMultiple: true, recommended: "Unit" },
@@ -236,11 +244,10 @@ describe("ask_user over host dialogs", () => {
       input: vi.fn(async (title: string, placeholder: string) => (calls.push({ method: "input", title, placeholder }), next(title))),
       notify: vi.fn(),
     };
-    let tool: any;
-    registerAskUser({ registerTool: (t: any) => (tool = t) } as any);
+    const tools = questionTools();
     const ctx = { hasUI: true, mode: "rpc", ui, isIdle: () => false };
     attachHost(ctx);
-    return { calls, ui, run: (params: any) => tool.execute("id", tool.prepareArguments(params), undefined, undefined, ctx) };
+    return { calls, ui, run: (params: any) => tools.run("ask_user", params, ctx) };
   }
 
   it("sends one-line titles and Title — description options without numbers, and answers by label", async () => {
@@ -392,8 +399,8 @@ describe("ask_user over host dialogs", () => {
 });
 
 describe("ask_user rendering", () => {
-  let tool: any;
-  registerAskUser({ registerTool: (t: any) => (tool = t) } as any);
+  const tools = questionTools();
+  const tool = tools.registered.get("ask_user");
 
   it("shows the header or the question count on the call line", () => {
     expect(tool.renderCall({ question: "Which db?", header: "DB" }, theme).render(80).join("\n")).toContain("ask_user DB");
@@ -419,9 +426,8 @@ describe("ask_user rendering", () => {
 
 describe("confirm", () => {
   function confirmTool() {
-    let tool: any;
-    registerConfirm({ registerTool: (t: any) => (tool = t) } as any);
-    return tool;
+    const tools = questionTools();
+    return { execute: (_id: string, params: any, _signal: unknown, _onUpdate: unknown, ctx: any) => tools.run("confirm", params, ctx) };
   }
 
   it("answers yes and no from the terminal, with y and n", async () => {
@@ -469,12 +475,127 @@ describe("askUser for pi-pi's own menus", () => {
   });
 
   it("makes every dangerous confirm distinct, so no host answers it from an earlier approval", async () => {
-    let tool: any;
-    registerConfirm({ registerTool: (t: any) => (tool = t) } as any);
+    const tools = questionTools();
+    const tool = { execute: (_id: string, params: any, _signal: unknown, _onUpdate: unknown, ctx: any) => tools.run("confirm", params, ctx) };
     const confirm = vi.fn(async (_title: string, _message: string) => false);
     await tool.execute("id", { question: "Drop db?", danger: true }, undefined, undefined, { hasUI: true, mode: "rpc", ui: { confirm } });
     await tool.execute("id", { question: "Drop db?", danger: true }, undefined, undefined, { hasUI: true, mode: "rpc", ui: { confirm } });
     expect(confirm.mock.calls[0]![1]).toMatch(/^⚠ Destructive · request [0-9a-f]{8}$/);
     expect(confirm.mock.calls[1]![1]).not.toBe(confirm.mock.calls[0]![1]);
+  });
+});
+
+describe("questions at the end of the turn", () => {
+  function hooks(questions: PendingQuestions) {
+    const handlers = new Map<string, (event: any, ctx?: any) => any>();
+    registerQuestionHooks({ on: (event: string, handler: any) => handlers.set(event, handler) } as any, questions);
+    return (event: string, payload: any = {}, ctx: any = {}) => handlers.get(event)!(payload, ctx);
+  }
+
+  it("registers the question and returns at once, telling the model to explain and end the turn", async () => {
+    const tools = questionTools();
+    const { ui } = fakeUI(() => {});
+    const ask = tools.registered.get("ask_user");
+    const result = await ask.execute("id", ask.prepareArguments({ question: "Pick", options: ["A", "B"] }), undefined, undefined, { hasUI: true, ui });
+    expect(result.details.status).toBe("registered");
+    expect(text(result)).toMatch(/^Registered: the question opens for the user when this turn ends, under your final message\./);
+    expect(text(result)).toContain("Call no tool");
+    expect(tools.questions.waiting).toBe(true);
+    const confirm = tools.registered.get("confirm");
+    const second = await confirm.execute("id", { question: "Go?" }, undefined, undefined, { hasUI: true, ui });
+    expect(second.isError).toBe(true);
+    expect(text(second)).toMatch(/^Not asked: another question is already waiting for the user/);
+  });
+
+  it("blocks every tool while a question waits, and none once it is answered", async () => {
+    const tools = questionTools();
+    const fire = hooks(tools.questions);
+    expect(await fire("tool_call", { toolName: "bash" })).toBeUndefined();
+    const { ui } = fakeUI((c) => c.press(ENTER));
+    const ask = tools.registered.get("ask_user");
+    await ask.execute("id", ask.prepareArguments({ question: "Pick", options: ["A", "B"] }), undefined, undefined, { hasUI: true, ui });
+    expect(await fire("tool_call", { toolName: "bash" })).toEqual({ block: true, reason: expect.stringMatching(/^A question for the user \("Pick"\) is registered for the end of this turn, so no tool runs until they answer\./) });
+    expect(await fire("tool_call", { toolName: "ask_user" })).toEqual({ block: true, reason: expect.stringMatching(/^Not asked: a question \("Pick"\) is already registered.*`questions` array/) });
+    await tools.questions.turnEnded({ hasUI: true, ui }, EXPLAINED);
+    expect(tools.sent[0]!.message).toMatchObject({ customType: ANSWER_TYPE, content: "User answered: A", display: true, details: { tool: "ask_user" } });
+    expect(await fire("tool_call", { toolName: "bash" })).toBeUndefined();
+  });
+
+  it("keeps a question through a failed or empty turn, drops it when the turn is stopped, and keeps it for a message that joins the run", async () => {
+    const sent: any[] = [];
+    const register = (questions: PendingQuestions) => questions.register({ tool: "confirm", title: "Go?", form: "confirm", present: async () => ({ text: "x", details: {}, wake: true }) });
+    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), prompt: () => {} });
+    const fire = hooks(questions);
+    register(questions);
+    expect(await questions.turnEnded({}, { stopReason: "error" })).toBe(false);
+    // No explanation to open under: recovery nudges the model for one first.
+    expect(await questions.turnEnded({}, { stopReason: "stop", content: [] })).toBe(false);
+    expect(questions.waiting).toBe(true);
+    expect(await questions.turnEnded({}, { stopReason: "aborted" })).toBe(false);
+    expect(questions.waiting).toBe(false);
+    register(questions);
+    await fire("input", { source: "extension", text: "[PI-PI] continue" });
+    await fire("input", { source: "rpc", text: "also fix the tests", streamingBehavior: "steer" });
+    expect(questions.waiting).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it("is not held back by a worker's update queued while the turn ended, only by the user's message", async () => {
+    const sent: any[] = [];
+    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), prompt: () => {} });
+    questions.register({ tool: "confirm", title: "Go?", form: "confirm", present: async () => ({ text: "User confirmed: yes.", details: {}, wake: true }) });
+    expect(await questions.turnEnded({ hasPendingMessages: () => true }, EXPLAINED)).toBe(true);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("does not ask a question the user wrote past once the run ended, and tells the model so", async () => {
+    const sent: any[] = [];
+    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), prompt: () => {} });
+    const fire = hooks(questions);
+    questions.register({ tool: "confirm", title: "Go?", form: "confirm", present: async () => ({ text: "x", details: {}, wake: true }) });
+    expect(await fire("input", { source: "rpc", text: "never mind" })).toEqual({ action: "continue" });
+    expect(questions.waiting).toBe(false);
+    expect(sent).toEqual([{ message: expect.objectContaining({ customType: ANSWER_TYPE, content: expect.stringMatching(/^Your question \("Go\?"\) was not shown: the user wrote before it opened/) }), options: { triggerTurn: false } }]);
+  });
+
+  it("tells the model when the question could not be shown at all", async () => {
+    const sent: any[] = [];
+    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), prompt: () => {} });
+    questions.register({ tool: "ask_user", title: "Pick", form: "ask", present: async () => { throw new Error("boom"); } });
+    expect(await questions.turnEnded({}, EXPLAINED)).toBe(true);
+    expect(sent[0]!.message.content).toMatch(/could not be shown to the user \(boom\)\. Ask it in plain prose/);
+    expect(sent[0]!.options).toEqual({ deliverAs: "followUp", triggerTurn: true });
+  });
+
+  it("renders the registered call and the answer message in the terminal", async () => {
+    const tools = questionTools();
+    const ask = tools.registered.get("ask_user");
+    expect(ask.renderResult({ content: [], details: { status: "registered", question: "Pick", options: [] } }, { expanded: false, isPartial: false }, theme).render(80).join("\n")).toContain("asked when the turn ends");
+    const answer = await harness((c) => c.press(DOWN, ENTER)).run({ question: "Pick a database", header: "DB", options: ["A", "B"] });
+    const render = tools.renderers.get(ANSWER_TYPE)!;
+    expect(render({ details: answer.details }, { expanded: false }, theme).render(80).join("\n")).toContain("✓ DB  →  B");
+    const confirmed = await tools.run("confirm", { question: "Go?" }, { hasUI: true, ui: fakeUI((c) => c.press("y")).ui });
+    expect(render({ details: confirmed.details }, { expanded: false }, theme).render(80).join("\n")).toContain("✓ yes");
+  });
+});
+
+describe("questions racing the user", () => {
+  it("closes a reset question's dialog once, and a late end of it does not close the next one's", async () => {
+    const events: boolean[] = [];
+    const questions = new PendingQuestions({ send: () => {}, prompt: () => {} });
+    questions.subscribe((open) => events.push(open));
+    let finishFirst!: () => void;
+    questions.register({ tool: "ask_user", title: "Pick", form: "ask", present: () => new Promise((resolve) => { finishFirst = () => resolve({ text: "late", details: {}, wake: true }); }) });
+    const first = questions.turnEnded({}, EXPLAINED);
+    await vi.waitFor(() => expect(events).toEqual([true]));
+    questions.reset();
+    expect(events).toEqual([true, false]);
+    questions.register({ tool: "confirm", title: "Go?", form: "confirm", present: () => new Promise(() => {}) });
+    void questions.turnEnded({}, EXPLAINED);
+    await vi.waitFor(() => expect(events).toEqual([true, false, true]));
+    finishFirst();
+    await first;
+    expect(events).toEqual([true, false, true]);
+    expect(questions.open).toBe(true);
   });
 });

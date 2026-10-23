@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -124,44 +125,121 @@ describe.skipIf(!existsSync(PI))("pi-pi over pi's RPC mode", { timeout: 60_000 }
     await run.close();
   });
 
-  it("asks a single-choice question as one bounded select and gets the answer by label", async () => {
-    const run = start([{ tool: "ask_user", args: { question: "Which strategy for the payments service?", options: ["Rolling", { title: "Blue/green", description: "instant rollback" }], recommended: "Blue/green" } }, { text: "ok" }], person({ select: (r) => r.options![1] }));
+  it("asks a single-choice question under the turn's final message, as one bounded select, and answers by label", async () => {
+    const run = start([{ tool: "ask_user", args: { question: "Which strategy for the payments service?", options: ["Rolling", { title: "Blue/green", description: "instant rollback" }], recommended: "Blue/green" } }, { text: "Blue/green keeps the old pods until the new ones pass." }, { text: "ok" }], person({ select: (r) => r.options![1] }));
     run.send({ type: "prompt", message: "go" });
     const end = await toolResult(run, "ask_user");
-    expect(resultText(end)).toBe("User answered: Blue/green");
+    expect(resultText(end)).toMatch(/^Registered: the question opens for the user when this turn ends/);
+    await settled(run);
     expect(run.dialogs).toHaveLength(1);
     expect(run.dialogs[0]).toMatchObject({ method: "select", title: "Which strategy for the payments service?", options: ["Rolling", "Blue/green (recommended) — instant rollback", "Other…"] });
     for (const dialog of run.dialogs) {
       expect(dialog.title!.length).toBeLessThanOrEqual(200);
       expect(dialog.title).not.toContain("\n");
     }
+    // The explanation is out before the question opens.
+    const explained = run.events.findIndex((event) => event.type === "message_end" && JSON.stringify(event.message?.content ?? "").includes("Blue/green keeps the old pods"));
+    const asked = run.events.findIndex((event) => event.type === "extension_ui_request" && event.method === "select");
+    expect(explained).toBeGreaterThanOrEqual(0);
+    expect(asked).toBeGreaterThan(explained);
+    // The answer reached the model, and the run went on with it.
+    expect(JSON.stringify(run.modelSaw().at(-1))).toContain("User answered: Blue/green");
+    expect(run.events.some((event) => event.type === "message_end" && JSON.stringify(event.message?.content ?? "").includes('"ok"'))).toBe(true);
+    await run.close();
+  });
+
+  it("blocks the model's tools until the question is answered", async () => {
+    const run = start([{ tool: "confirm", args: { question: "Delete it?" } }, { tool: "bash", args: { command: "echo hi" } }, { text: "Deleting removes the cache." }, { text: "ok" }], person({ confirm: () => true }));
+    run.send({ type: "prompt", message: "go" });
     await settled(run);
+    const bash = run.events.find((event) => event.type === "tool_execution_end" && event.toolName === "bash");
+    expect(bash.isError).toBe(true);
+    expect(resultText(bash)).toMatch(/registered for the end of this turn, so no tool runs until they answer/);
+    expect(JSON.stringify(run.modelSaw().at(-1))).toContain("User confirmed: yes.");
+    await run.close();
+  });
+
+  it("under bb with pi-pi's plugin, opens the form after the run and starts the next run from the answer with pi-pi's prompt", async () => {
+    const methods: string[] = [];
+    const server = createServer((request, response) => {
+      const method = String(request.url).split("/").pop()!;
+      methods.push(method);
+      const result = method === "capabilities" ? { kinds: ["ask", "confirm"] }
+        : method === "form_poll" ? { state: "submitted", value: { kind: "confirm", decision: "yes" } }
+        : method === "form_cancel_session" ? { cancelled: 0 } : { ok: true };
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, result }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanup.push(() => server.close());
+    const port = (server.address() as any).port;
+    const systemLog = join(mkdtempSync(join(tmpdir(), "pp-rpc-system-")), "system.log");
+    const run = start([{ tool: "confirm", args: { question: "Drop the cache?" } }, { text: "The cache rebuilds in a minute." }, { tool: "bash", args: { command: "echo dropped" } }, { text: "dropped" }], () => undefined, { BB_THREAD_ID: "thr_test", BB_SERVER_URL: `http://127.0.0.1:${port}`, PP_FAKE_SYSTEM_LOG: systemLog });
+    run.send({ type: "prompt", message: "go" });
+    await run.waitFor((event) => event.type === "agent_settled" && run.events.filter((e) => e.type === "agent_settled").length >= 2);
+    // Opened only once the explaining run had ended.
+    const firstSettled = run.events.findIndex((event) => event.type === "agent_settled");
+    expect(methods).toContain("form_open");
+    expect(run.events.filter((event) => event.type === "agent_start")).toHaveLength(2);
+    expect(run.events.findIndex((event) => event.type === "agent_start" && run.events.indexOf(event) > firstSettled)).toBeGreaterThan(firstSettled);
+    // Every request of the answer's run, after a tool batch too, carries pi-pi's system prompt.
+    const prompts = readFileSync(systemLog, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string);
+    expect(prompts.length).toBeGreaterThanOrEqual(4);
+    for (const prompt of prompts) expect(prompt).toContain("<request_phases>");
+    // The chat shows the answer once; the model reads it once, as the prompt.
+    const shown = run.events.filter((event) => event.type === "message_start" && event.message?.customType === "pp-answer-shown");
+    expect(shown).toHaveLength(1);
+    const last = run.modelSaw().at(-1)!;
+    expect(JSON.stringify(last).split("User confirmed: yes.").length - 1).toBe(1);
     await run.close();
   });
 
   it("on a host that cancels typed text instantly, stops offering it and tells the model to ask in prose", async () => {
-    const run = start([{ tool: "ask_user", args: { question: "Pick", options: ["A", "B"] } }, { tool: "ask_user", args: { question: "Name?" } }, { text: "ok" }], (request) => {
+    const run = start([{ tool: "ask_user", args: { question: "Pick", options: ["A", "B"] } }, { text: "why" }, { tool: "ask_user", args: { question: "Name?" } }, { text: "why too" }, { text: "ok" }], (request) => {
       if (request.method === "select") return request.options!.includes("Other…") ? "Other…" : undefined;
       return undefined;
     });
     run.send({ type: "prompt", message: "go" });
     await settled(run);
-    const ends = run.events.filter((event) => event.type === "tool_execution_end" && event.toolName === "ask_user");
-    expect(ends).toHaveLength(2);
-    expect(run.dialogs.map((d) => d.method)).toEqual(["select", "input", "select", "input"]);
+    expect(run.dialogs.map((d) => d.method)).toEqual(["select", "input", "select"]);
     expect(run.dialogs[2]!.options).toEqual(["A", "B"]);
-    expect(resultText(ends[1])).toMatch(/cannot collect typed answers/);
+    // A bare dismissal starts nothing: it reaches the model with the user's next message.
+    run.send({ type: "prompt", message: "again" });
+    await run.waitFor((event) => event.type === "agent_settled" && run.events.filter((e) => e.type === "agent_settled").length >= 2);
+    expect(run.dialogs.map((d) => d.method)).toEqual(["select", "input", "select", "input"]);
+    const saw = JSON.stringify(run.modelSaw().at(-1));
+    expect(saw).toContain("User cancelled the question.");
+    expect(saw).toMatch(/cannot collect typed answers/);
+    await run.close();
+  });
+
+  it("gets a dismissal into the run that goes on with a message the user sent while the question was open", async () => {
+    let sent = false;
+    const run: Run = start([{ tool: "ask_user", args: { question: "Which cache?", options: ["Disk", "Memory"] } }, { text: "Disk is slower to rebuild." }, { tool: "bash", args: { command: "rm -rf cache" } }, { text: "ok" }], (request) => {
+      if (request.method === "select" && !sent) {
+        sent = true;
+        run.send({ type: "prompt", message: "also check the docs", streamingBehavior: "steer" });
+      }
+      return undefined;
+    });
+    run.send({ type: "prompt", message: "go" });
+    await settled(run);
+    // pi takes one steered message a request, the user's first: until the answer is in, tools refuse and say it.
+    const bash = run.events.find((event) => event.type === "tool_execution_end" && event.toolName === "bash");
+    expect(bash.isError).toBe(true);
+    expect(resultText(bash)).toMatch(/^Not run: the user has answered your question \("Which cache\?"\).*User cancelled the question\./s);
+    const next = JSON.stringify(run.modelSaw().at(-1));
+    expect(next).toContain("also check the docs");
+    expect(next).toContain("User cancelled the question.");
     await run.close();
   });
 
   it("asks confirm as the host's native yes/no with the question in the title", async () => {
-    const run = start([{ tool: "confirm", args: { question: "Delete 3 stale namespaces?", detail: "recreated on next PR", danger: true } }, { text: "ok" }], person({ confirm: () => true }));
+    const run = start([{ tool: "confirm", args: { question: "Delete 3 stale namespaces?", detail: "recreated on next PR", danger: true } }, { text: "They hold nothing." }, { text: "ok" }], person({ confirm: () => true }));
     run.send({ type: "prompt", message: "go" });
-    const end = await toolResult(run, "confirm");
-    expect(resultText(end)).toBe("User confirmed: yes.");
+    await settled(run);
     expect(run.dialogs[0]).toMatchObject({ method: "confirm", title: "Delete 3 stale namespaces?" });
     expect(run.dialogs[0]!.message).toMatch(/^recreated on next PR\n⚠ Destructive · request /);
-    await settled(run);
+    expect(JSON.stringify(run.modelSaw().at(-1))).toContain("User confirmed: yes.");
     await run.close();
   });
 
