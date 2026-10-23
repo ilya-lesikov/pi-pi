@@ -21,7 +21,7 @@ gh search prs '<error or symptom>' --repo <owner>/<repo> --merged --limit 10 --j
 
 ## Narrow it in time
 
-- Known good and bad commits: bisect. `git-work`'s `references/history.md` has the procedure, including the throwaway worktree that keeps the user's uncommitted work out of it.
+- Known good and bad commits: bisect. `pp-git-work`'s `references/history.md` has the procedure, including the throwaway worktree that keeps the user's uncommitted work out of it.
 - It broke after a dependency upgrade: find the lockfile change with `git log -p -- <lockfile>`, then bisect the dependency's versions. Install each candidate version in a scratch copy and run the reproduction.
 - It broke in CI but not locally: compare the green and red runs with `gh run view <id> --log` for both. Look at the runner image, the tool versions printed at the start, and the dependency resolution step. `gh run list --branch <b> --limit 20` finds the last green run.
 

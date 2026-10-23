@@ -1,4 +1,5 @@
 import { copyFileSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import type { SkillEntries } from "./skills-manifest.js";
 import { dirname, join } from "path";
 import lockfile from "proper-lockfile";
 
@@ -177,6 +178,8 @@ export interface PiPiConfig {
     loadBundled: boolean;
     loadGlobal: boolean;
     loadProject: boolean;
+    /** Per skill: whether it is on, what pi-pi skill it extends or replaces. A project's entry replaces the global one whole. */
+    entries: SkillEntries;
   };
   promptcap: PromptcapConfig;
   images: ImagesConfig;
@@ -262,6 +265,7 @@ const DEFAULT_CONFIG: PiPiConfig = {
     loadBundled: true,
     loadGlobal: true,
     loadProject: true,
+    entries: {},
   },
   promptcap: {
     enabled: true,
@@ -564,6 +568,7 @@ export function validateConfig(config: Record<string, any>): void {
     ensureBool(sk.loadBundled, "config.skills.loadBundled");
     ensureBool(sk.loadGlobal, "config.skills.loadGlobal");
     ensureBool(sk.loadProject, "config.skills.loadProject");
+    if (sk.entries !== undefined) validateSkillEntries(sk.entries);
   }
 
   if (config.promptcap !== undefined) validatePromptcap(config.promptcap);
@@ -784,6 +789,37 @@ function applyAtomicOverrides(merged: Record<string, any>, layers: Array<Record<
       const value = layer?.models?.[family]?.override;
       if (value !== undefined) merged.models[family].override = structuredClone(value);
     }
+  }
+  // A skill's entry is replaced whole too: merging fields could leave one that
+  // both extends and replaces. `null` cancels a lower layer's entry.
+  if (merged.skills) {
+    const entries: Record<string, unknown> = {};
+    for (const layer of layers) {
+      for (const [name, entry] of Object.entries(isObject(layer?.skills?.entries) ? layer!.skills.entries : {})) {
+        if (DANGEROUS_KEYS.has(name)) continue;
+        if (entry === null) delete entries[name];
+        else entries[name] = structuredClone(entry);
+      }
+    }
+    merged.skills.entries = entries;
+  }
+}
+
+function validateSkillEntries(value: unknown): void {
+  const entries = requireObject(value, "config.skills.entries");
+  for (const [name, entry] of Object.entries(entries)) {
+    const path = `config.skills.entries.${name}`;
+    if (entry === null) continue;
+    const fields = requireObject(entry, path);
+    for (const key of Object.keys(fields)) {
+      if (!["extends", "replaces", "standalone", "enabled", "audience"].includes(key)) throw new Error(`${path}.${key} is not a known setting`);
+    }
+    for (const key of ["extends", "replaces"]) {
+      if (fields[key] !== undefined && (typeof fields[key] !== "string" || fields[key] === "")) throw new Error(`${path}.${key} must be a skill name`);
+    }
+    ensureBool(fields.standalone, `${path}.standalone`);
+    ensureBool(fields.enabled, `${path}.enabled`);
+    if (fields.audience !== undefined && fields.audience !== "main" && fields.audience !== "any") throw new Error(`${path}.audience must be "main" or "any"`);
   }
 }
 
@@ -1021,6 +1057,21 @@ export function readLspServerLayers(cwd: string, globalConfigPath = GLOBAL_CONFI
     }
   };
   return { global: servers(globalConfigPath), project: servers(join(cwd, ".pp", "config.json")) };
+}
+
+/** Each config file's skill entries, apart: a project's apply only where pi trusts it. */
+export function readSkillEntryLayers(cwd: string, globalConfigPath = GLOBAL_CONFIG_PATH): { global?: SkillEntries; project?: SkillEntries } {
+  const entries = (path: string) => {
+    try {
+      const value = loadJsonFile(path)?.skills?.entries;
+      if (!isObject(value)) return undefined;
+      validateSkillEntries(value);
+      return value as SkillEntries;
+    } catch {
+      return undefined;
+    }
+  };
+  return { global: entries(globalConfigPath), project: entries(join(cwd, ".pp", "config.json")) };
 }
 
 export function loadConfig(cwd: string, globalConfigPath = GLOBAL_CONFIG_PATH): NormalizedPiPiConfig {

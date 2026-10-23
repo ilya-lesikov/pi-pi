@@ -1,11 +1,11 @@
 ---
-name: feature-work
-description: Load BEFORE building a feature or extending what code can do, small or large, and before asking clarifying questions about it — "add X", "implement Y", "support Z", "make it possible to", "can you make it do", "we need a", "new command, endpoint, option, flag, header, integration, page", "add tests for", "which library should we use for", "добавь", "сделай", "реализуй", "нужна поддержка", "напиши тесты". Covers finding how this repo and mature real-world projects already solve the same problem, choosing a library, design with advisors, tests, parallel implementation slices, and review before reporting. Not for making broken behaviour work again — that is bug-work.
+name: pp-feature-work
+description: Load BEFORE building a feature or extending what code can do, small or large, and before asking clarifying questions about it — "add X", "implement Y", "support Z", "make it possible to", "can you make it do", "we need a", "new command, endpoint, option, flag, header, integration, page", "add tests for", "which library should we use for", "добавь", "сделай", "реализуй", "нужна поддержка", "напиши тесты". Covers finding how this repo and mature real-world projects already solve the same problem, choosing a library, design with advisors, tests, parallel implementation slices, and review before reporting. Not for making broken behaviour work again — that is pp-bug-work.
 ---
 
 **Most features are problems someone has already solved, usually twice: once in this repository and once in a mature project elsewhere.** Before you design, find both and read them. The repository gives you the conventions to mirror. The outside projects give you the edge cases, failure modes and interface shapes that took them several releases to learn, and the bugs they fixed are the bugs you are about to write.
 
-This skill is the workflow. Load `code-rules` before the first edit and `git-work` before the first commit. This skill's `<skill>` tag carries a `dir` attribute, and the references are inside it: `references/prior-art.md` has the search routes and reading rules, and `references/briefings.md` has what to put in each subagent's prompt. This skill is written for you, not for subagents. A subagent gets what it needs through its prompt, and through the Agent call's `skills` parameter for the skills marked as shareable in your catalog (`code-rules` for anything that writes code).
+This skill is the workflow. Load `pp-code-rules` before the first edit and `pp-git-work` before the first commit. This skill's `<skill>` tag carries a `dir` attribute, and the references are inside it: `references/prior-art.md` has the search routes and reading rules, and `references/briefings.md` has what to put in each subagent's prompt. This skill is written for you, not for subagents. A subagent gets what it needs through its prompt, and through the Agent call's `skills` parameter for the skills marked as shareable in your catalog (`pp-code-rules` for anything that writes code).
 
 ## Size it first
 
@@ -55,20 +55,20 @@ Read `references/prior-art.md` before the first search.
 - Take the cases from the references: their test files list the edge cases they learned the hard way. Add the failure modes their fix commits reveal.
 - Test behaviour through the public surface the user touches, not the private helpers behind it, and mirror the in-repo analogue's test layout, fixtures and helpers.
 - Where no automated test is feasible (configuration, a migration, documentation, something with no harness), say how you will verify it before you edit, and then do exactly that.
-- When the request is only for tests, the analogue is the nearest existing test file and the feature under test is the specification. `code-rules` says how to prove such a test can fail.
+- When the request is only for tests, the analogue is the nearest existing test file and the feature under test is the specification. `pp-code-rules` says how to prove such a test can fail.
 - For manifests and charts, the harness is rendering and validating them: `helm template … | kubeconform -strict` or `kubectl apply --dry-run=server`, then `helm upgrade --dry-run=server` against the target.
 
 ## Implement
 
-- Commit each independently verifiable unit as you go, following `git-work`.
+- Commit each independently verifiable unit as you go, following `pp-git-work`.
 - Do it yourself unless there are independent slices. Hand a slice to a `task` agent only when its files are disjoint from every other slice and its interface is fixed in advance. Shared or sequential work is faster done by one agent that holds the context.
-- Every subagent runs in your working tree, so parallel slices must not touch the same file. Commit the shared interface first, then fan out, and pass `skills: ["code-rules"]` on each spawn while your catalog marks `code-rules` for subagents. If it does not (a project skill of that name shadows the bundled one), paste the project's code rules into the prompt instead. When a slice reports back, read its diff, run the suite, and commit it yourself under a proper message. Never commit it unread.
+- Every subagent runs in your working tree, so parallel slices must not touch the same file. Commit the shared interface first, then fan out, and pass `skills: ["pp-code-rules"]` on each spawn, or the name of the skill your catalog lists as replacing it. If neither is in your catalog for subagents (the user turned the code rules off), paste the project's code rules into the prompt instead. When a slice reports back, read its diff, run the suite, and commit it yourself under a proper message. Never commit it unread.
 - Spawn the independent slices in one message so they run in parallel.
 
 ## Review before reporting
 
 - Small changes are not exempt. "The change is small and the tests cover it" is the judgement the review exists to test.
-- Load `review` and run it on your own diff (the outgoing direction). The intent you hand the reviewers is the user's request and the approved proposal if there was one, quoted, plus every user-visible value you decided on your own. The premise includes the references you followed, so that a reviewer can check that the borrowed behaviour was borrowed correctly.
+- Load `pp-review` and run it on your own diff (the outgoing direction). The intent you hand the reviewers is the user's request and the approved proposal if there was one, quoted, plus every user-visible value you decided on your own. The premise includes the references you followed, so that a reviewer can check that the borrowed behaviour was borrowed correctly.
 - Fix what holds up, re-run the suite, and re-review only what the fixes touched.
 
 ## Report

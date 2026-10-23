@@ -85,11 +85,9 @@ gh api "repos/<owner>/<repo>/commits?path=<path>&per_page=1" --jq '.[0].commit.c
 
 ## Installing
 
-pi-pi loads `<name>.md` and `<dir>/SKILL.md` from `~/.pi/skills` (global) and `<project>/.pi/skills` (project), so an ecosystem skill folder is copied in as-is — `SKILL.md` with any `scripts/` and `references/` beside it. Project shadows global shadows bundled, by skill name.
+pi-pi reads the same skill folders as pi — `~/.agents/skills` and pi's agent folder `skills` globally, `.pi/skills` and `.agents/skills` in a project — plus the older `~/.pi/skills`, so an ecosystem skill folder is copied or linked in as-is: `SKILL.md` with any `scripts/` and `references/` beside it. A linked skill keeps its references where it really lives. Project shadows global, by skill name; a skill to extend or replace one of pi-pi's is set up in `/pp` → Skills, not named after it.
 
-The layout ports; the frontmatter does not all port. pi-pi's loader reads `name`, `description` and its own `audience` key and nothing else, so a key the author relied on is dropped in silence:
-
-- `disable-model-invocation: true` means "load only when asked". Upstream pi honours it; pi-pi does not, so such a skill becomes model-invocable here and will fire on its description alone. Check for it, and say so — a skill deliberately built to stay quiet behaves differently under pi-pi than its author intended.
+The layout ports; the frontmatter does not all port. pi-pi's loader reads `name`, `description`, `disable-model-invocation` and its own `audience` key and nothing else, so a key the author relied on is dropped in silence.
 - Any other non-standard key is inert rather than honoured. Judge a candidate on what pi-pi will actually do with it, not on what its frontmatter asks for.
 
 A skill body that instructs the agent to read its own `references/` can rely on the `dir` attribute of the `<skill>` tag `load_skill` returns: it holds the absolute directory the skill was loaded from. A skill written for another host may instead name bare relative paths, which resolve against the working directory and will not be found — when adapting one, anchor those paths on `dir`.

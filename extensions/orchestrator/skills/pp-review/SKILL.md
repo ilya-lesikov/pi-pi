@@ -1,5 +1,5 @@
 ---
-name: review
+name: pp-review
 description: Load BEFORE reviewing finished work of any kind — a GitHub PR or GitLab MR, someone's branch, a patch, your own diff before you push or commit, a design doc, a config or migration, a dataset — including "review this", "посмотри что я наделал", "ревью", "is this ready to merge", "what did I miss". Load it BEFORE posting anything to a PR or MR — "post the review", "leave these comments on the PR", "approve the MR", "request changes" — because those calls publish irreversibly and this skill holds the draft-first procedure that makes them safe. Covers direction, intent, premise, severity, and posting findings back to the forge.
 ---
 

@@ -12,7 +12,7 @@ pi -p --thinking off --mode json "<prompt>"
 
 Test with the real environment — every extension, every other skill. A skill proven with `--no-skills --no-extensions` proves nothing about whether it triggers in practice, because triggering is a competition: the model picks among all the descriptions in front of it, and yours has to win against them.
 
-To test a skill that is not installed yet, put it where the loader looks rather than reaching for `--skill`. That flag is upstream pi's; pi-pi builds its catalog only from the project, global and bundled skill directories, so a `--skill` path never enters the catalog and can never be loaded. Copy the folder into a scratch project instead:
+To test a skill that is not installed yet, put it where the loader looks rather than reaching for `--skill`. That flag is upstream pi's; pi-pi builds its catalog only from the project, global and pi-pi skill folders, so a `--skill` path never enters the catalog and can never be loaded. A scratch project must also be one pi trusts, or its skills are not read. Copy the folder into a scratch project instead:
 
 ```
 mkdir -p /tmp/scratch/.pi/skills && cp -r <skill-dir> /tmp/scratch/.pi/skills/ && cd /tmp/scratch
@@ -24,7 +24,7 @@ A project directory also keeps the candidate out of every other session while yo
 
 ## The silent disqualification
 
-Before blaming a description for not firing, prove the skill is in the catalog at all. `readMetadata` parses the frontmatter inside a `try` and returns `null` on any failure, so a malformed file is dropped from the catalog with no error, no warning and no entry — indistinguishable from a skill that was offered and declined.
+Before blaming a description for not firing, prove the skill is in the catalog at all: `/pp` → Skills lists every skill found and what the agent gets. A malformed file is dropped from the catalog: no error reaches the session, only a line in `/pp` → Diagnostics, so from inside a conversation it is indistinguishable from a skill that was offered and declined.
 
 The description is an unquoted YAML scalar, and the punctuation of ordinary prose breaks it. A bare colon-space is the one that bites:
 

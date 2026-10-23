@@ -9,7 +9,9 @@ import { buildPoolRoster } from "./agents/registry.js";
 import { catalogProviders, describeRef, FAMILIES, FAMILY_LABEL, isSlotRef, overrideModelFor, pinnedRoleSpecs, resolveRef, slotsOf, splitSpec } from "./routing.js";
 import { provisionDir } from "./provision/install.js";
 import { provisionResults } from "./provision/session.js";
-import { listLayeredSkills } from "./skills-manifest.js";
+import { checkSkillOverlaps } from "./skill-overlaps.js";
+import { currentSkillSet } from "./skill-set.js";
+import { describeSkill } from "./skills-manifest.js";
 import { readProviderRetry } from "./provider-retry.js";
 import type { Orchestrator } from "./orchestrator.js";
 import { showReport } from "./report-view.js";
@@ -87,6 +89,9 @@ function listAvailableSpecs(ctx: any): Set<string> {
       typeof model?.provider === "string" && typeof model?.id === "string" ? [`${model.provider.trim()}/${model.id.trim()}`] : []),
   );
 }
+
+// Past this the skill catalog is a noticeable share of every request.
+const CATALOG_TOKEN_WARNING = 4000;
 
 export interface DoctorOptions {
   /** Reach the network to time each dependency. Off makes the run offline-safe. */
@@ -281,12 +286,30 @@ export async function runDoctor(orchestrator: Orchestrator, ctx: any, options: D
 
   category("Skills");
   await guard("Skill discovery failed", () => {
-    const skills = listLayeredSkills(orchestrator.cwd, undefined);
-    add(skills.length > 0 ? "pass" : "warning", `${skills.length} skills discovered`);
-    for (const skill of skills) {
-      const shadowed = skill.shadows.length > 0 ? ` (shadows ${skill.shadows.join(", ")})` : "";
-      detail(`${skill.name} [${skill.layer}]${shadowed}`);
+    const set = currentSkillSet(orchestrator);
+    add(set.catalog.length > 0 ? "pass" : "warning", `${set.found.size} skills found, ${set.catalog.length} in the agent's catalog`);
+    for (const skill of set.catalog) detail(describeSkill(skill));
+    for (const issue of set.issues) add(issue.kind === "shadowed" ? "pass" : "warning", issue.message);
+    const catalogTokens = Math.ceil(set.catalog.reduce((sum, skill) => sum + skill.name.length + skill.description.length + 30, 0) / 4);
+    if (catalogTokens > CATALOG_TOKEN_WARNING) {
+      add("warning", `The skill catalog adds about ${catalogTokens} tokens to every request; turn off skills you do not use in /pp → Skills`);
     }
+  });
+  await guard("Skill overlap check failed", async () => {
+    if (!probes) {
+      add("warning", "Skill overlap check skipped: this run stays offline");
+      return;
+    }
+    const check = await checkSkillOverlaps(ctx, currentSkillSet(orchestrator));
+    if (check.status === "skipped") {
+      add("warning", `Skill overlap check skipped: ${check.reason}`);
+      return;
+    }
+    if (check.overlaps.length === 0) add("pass", "No skill of yours competes with pi-pi's");
+    for (const overlap of check.overlaps) {
+      add("warning", `${overlap.user} overlaps pi-pi's ${overlap.bundled}${overlap.reason ? `: ${overlap.reason}` : ""} — extend, replace or keep both in /pp → Skills`);
+    }
+    if (check.unchecked.length > 0) add("warning", `Not checked for overlaps, past the limit: ${check.unchecked.join(", ")}`);
   });
 
   category("Commands");

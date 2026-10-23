@@ -13,7 +13,8 @@ import { OMISSION_INSTRUCTION, registerRecallTools } from "./promptcap/recall.js
 import { PromptGuard, registerPromptGuard } from "./promptcap/guard.js";
 import { fileRatioStore } from "./promptcap/ratios.js";
 import { collectContextFiles, renderContextInjection, summarizeContextInjectionSize } from "./context-injection.js";
-import { enabledSkillLayers, listLayeredSkills, loadLayeredSkill } from "./skills-manifest.js";
+import { currentSkillSet } from "./skill-set.js";
+import { loadSkill } from "./skills-manifest.js";
 import { identityBlock, principlesBlock, toolsBlock, delegationBlock } from "./agents/tool-routing.js";
 import { buildPoolRoster } from "./agents/registry.js";
 import { pinnedRoleSpecs, resolveRef, setCatalog } from "./routing.js";
@@ -155,10 +156,6 @@ function resetRequestActivity(orchestrator: Orchestrator): void {
   orchestrator.requestHadEdit = false;
 }
 
-function selectedSkills(orchestrator: Orchestrator) {
-  return listLayeredSkills(orchestrator.cwd, enabledSkillLayers(orchestrator.config.skills));
-}
-
 // Subagents cannot load skills themselves, so the spawn names them and they
 // arrive inside the prompt, resolved through the same layers the main agent
 // sees. A name that resolves to nothing, or to guidance written for the main
@@ -167,15 +164,18 @@ function selectedSkills(orchestrator: Orchestrator) {
 export function preloadSkillsForSpawn(orchestrator: Orchestrator, requested: unknown): string[] | string {
   if (requested === undefined || requested === null) return [];
   if (!Array.isArray(requested) || requested.some((name) => typeof name !== "string")) return "skills must be an array of skill names.";
-  const layers = enabledSkillLayers(orchestrator.config.skills);
-  const available = listLayeredSkills(orchestrator.cwd, layers);
-  const shareable = available.filter((skill) => skill.audience === "any").map((skill) => skill.name);
+  const set = currentSkillSet(orchestrator);
+  const shareable = set.catalog.filter((skill) => skill.audience === "any").map((skill) => skill.name);
   const documents: string[] = [];
+  // Two names for one skill (pi-pi's and its replacement's) give it once.
+  const given = new Set<unknown>();
   for (const name of [...new Set(requested as string[])]) {
-    const skill = available.find((candidate) => candidate.name === name);
+    const skill = set.byName.get(name) ?? set.byName.get(set.aliases.get(name) ?? "");
     if (!skill) return `Unknown skill "${name}". Skills a subagent can use: ${shareable.join(", ") || "none"}.`;
     if (skill.audience !== "any") return `Skill "${name}" is written for the main agent and cannot be given to a subagent; inline what the subagent needs instead. Skills a subagent can use: ${shareable.join(", ") || "none"}.`;
-    documents.push(loadLayeredSkill(name, orchestrator.cwd, layers).document);
+    if (given.has(skill)) continue;
+    given.add(skill);
+    documents.push(loadSkill(set, name).document);
   }
   return documents;
 }
@@ -216,12 +216,13 @@ export function renderGenericPrompt(orchestrator: Orchestrator, ctx: any, toolNa
   const contextSize = summarizeContextInjectionSize(contextFiles);
   if (contextSize.warning) notice(ctx, contextSize.warning, "warning");
   const projectContext = renderContextInjection(contextFiles);
-  const skills = selectedSkills(orchestrator);
+  const skillSet = currentSkillSet(orchestrator);
+  const skills = skillSet.catalog;
   const skillManifest = skills.length === 0 ? "" : [
     "<skills>",
     "Detailed operating guidance lives in skills, loaded via load_skill. Each entry below is the skill's own description and states WHEN it applies — a hard trigger: load the skill BEFORE starting matching work. Skill documents are stateless and reloadable.",
     ...(skills.some((skill) => skill.audience === "any") ? ["Subagents cannot load skills. Entries marked \"subagents\" can be handed to one: name them in the Agent call's skills parameter and they are preloaded into its prompt. The rest are written for you alone."] : []),
-    ...skills.map((skill) => `- ${skill.name}: ${skill.description} (${skill.layer}${skill.audience === "any" ? ", subagents" : ""})`),
+    ...skills.map((skill) => `- ${skill.name}: ${skill.description} (${[skill.layer, ...(skill.replaces ? [`replaces ${skill.replaces}`] : []), ...(skill.audience === "any" ? ["subagents"] : [])].join(", ")})`),
     "</skills>",
   ].join("\n");
   const now = new Date();
@@ -245,7 +246,7 @@ export function renderGenericPrompt(orchestrator: Orchestrator, ctx: any, toolNa
       advisors: buildPoolRoster(orchestrator.config, "advisors"),
       reviewers: buildPoolRoster(orchestrator.config, "reviewers"),
       deepDebuggers: buildPoolRoster(orchestrator.config, "deepDebuggers"),
-    }, skills.filter((skill) => skill.audience === "any").map((skill) => skill.name)),
+    }, codeRulesSkill(skillSet)),
     // Explained once here rather than beside every notice: a long session folds
     // hundreds of calls, and repeating it would cost thousands of tokens out of
     // the recent tool history the folding exists to protect.
@@ -255,25 +256,29 @@ export function renderGenericPrompt(orchestrator: Orchestrator, ctx: any, toolNa
   ].filter(Boolean).join("\n\n");
 }
 
-export function registerLoadSkill(
-  pi: ExtensionAPI,
-  cwd: string,
-  getEnabled?: () => Orchestrator["config"]["skills"] | undefined,
-): void {
-  const layers = () => enabledSkillLayers(getEnabled?.());
+// The name to tell the agent to pass for the code rules, while they can reach a
+// subagent: pi-pi's own, or the user's skill standing in for them.
+function codeRulesSkill(set: ReturnType<typeof currentSkillSet>): string | undefined {
+  const skill = set.byName.get("pp-code-rules");
+  return skill?.audience === "any" ? skill.name : undefined;
+}
+
+export function registerLoadSkill(pi: ExtensionAPI, orchestrator: Pick<Orchestrator, "cwd" | "config" | "lastCtx">): void {
   pi.registerTool({
     name: "load_skill",
     label: "Load Skill",
-    // Names only. Every description is already in the <skills> block of the
-    // prompt, together with the rule that makes them triggers; repeating them
-    // here doubled the cost of the catalog for one audience, since load_skill
-    // is granted to the main agent alone.
-    description: `Load specialized guidance by name. Available: ${listLayeredSkills(cwd, layers()).map((skill) => skill.name).join(", ") || "none"}. Each name's WHEN-to-load description is in the <skills> catalog in your prompt. Skill documents are stateless, reloadable, and searchable in session history.`,
+    // No names: the tool is registered once and the skills change under it.
+    // Every name and description is in the <skills> block of the prompt,
+    // together with the rule that makes them triggers.
+    description: "Load specialized guidance by name. The names and each one's WHEN-to-load description are in the <skills> catalog in your prompt. Skill documents are stateless, reloadable, and searchable in session history.",
     parameters: Type.Object({ name: Type.String({ description: "Skill name from the available-skills catalog." }) }),
     async execute(_id, params) {
       try {
-        const skill = loadLayeredSkill(params.name, cwd, layers());
-        return { content: [{ type: "text" as const, text: skill.document }], details: { name: skill.name, source: skill.layer, path: skill.filePath } };
+        const loaded = loadSkill(currentSkillSet(orchestrator), params.name);
+        return {
+          content: [{ type: "text" as const, text: loaded.document }],
+          details: { name: loaded.skill.name, source: loaded.skill.layer, path: loaded.skill.base.filePath, ...(loaded.alias ? { alias: loaded.alias } : {}) },
+        };
       } catch (error: any) {
         return { content: [{ type: "text" as const, text: error?.message ?? String(error) }], details: undefined, isError: true };
       }
@@ -287,7 +292,7 @@ export function registerFeatureToolsAndAgents(orchestrator: Orchestrator): void 
   registerExaTools(pi);
   registerAstSearchTool(pi, orchestrator.cwd);
   registerRecallTools(pi);
-  registerLoadSkill(pi, orchestrator.cwd, () => orchestrator.config?.skills);
+  registerLoadSkill(pi, orchestrator);
   orchestrator.registerAgents();
 }
 
@@ -473,7 +478,7 @@ export function registerWorkerExtension(orchestrator: Orchestrator, pi: Extensio
     getSessionFile: () => rootSession()?.getSessionFile(),
     getSessionManager: () => rootSession()?.getSessionManager?.(),
   });
-  registerLoadSkill(pi, cwd, () => config.skills);
+  registerLoadSkill(pi, orchestrator);
   registerSubagentPromptcap(pi, config);
   registerImageShrink(pi, () => config.images);
   registerLspTool(pi, () => orchestrator.lsp);
@@ -721,6 +726,14 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
     setLogLevel(orchestrator.config.general.logLevel);
     void orchestrator.lsp?.shutdown();
     orchestrator.lsp = new LspManager(ctx.cwd, () => ({ ...readLspServerLayers(ctx.cwd), trusted: ctx.isProjectTrusted?.() ?? true }));
+    // Once per session: what changed about the user's skills since an older pi-pi, or what pi's trust keeps out.
+    try {
+      for (const issue of currentSkillSet(orchestrator).issues) {
+        if (issue.kind === "legacy-name" || issue.kind === "untrusted") notice(ctx, issue.message, "warning");
+      }
+    } catch (error: any) {
+      getLogger().debug({ s: "skills", err: error?.message }, "reading skills at startup failed");
+    }
     // Only once the log has somewhere to go, and only when a TUI owns the
     // terminal: in print and RPC mode console output IS the interface.
     if (ctx.hasUI) installConsoleGuard();

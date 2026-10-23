@@ -1,6 +1,6 @@
 # Briefing the subagents
 
-Every subagent starts empty and cannot `load_skill`. Do not assume it will read this file if you point it here: paste in what it needs. A skill marked as shareable in your catalog reaches it through the Agent call's `skills` parameter, which preloads the whole document into its prompt. A thin prompt returns a confident answer to a question you did not ask. Each prompt below needs the feature in the user's words, why it is wanted, and what the subagent must return. Reviewers are briefed by `review`, not here.
+Every subagent starts empty and cannot `load_skill`. Do not assume it will read this file if you point it here: paste in what it needs. A skill marked as shareable in your catalog reaches it through the Agent call's `skills` parameter, which preloads the whole document into its prompt. A thin prompt returns a confident answer to a question you did not ask. Each prompt below needs the feature in the user's words, why it is wanted, and what the subagent must return. Reviewers are briefed by `pp-review`, not here.
 
 ## explore: the in-repo analogue
 
@@ -54,4 +54,4 @@ Paste in:
 - the rule that if the slice turns out to need a file outside its ownership, or an interface change, it stops and reports rather than absorbing the change;
 - that it must not commit: you read, test and commit each slice yourself.
 
-Spawn it with `skills: ["code-rules"]` while your catalog marks `code-rules` for subagents; otherwise paste the project's code rules into the prompt. Slices run in your working tree, not in an isolated copy, which is why their files must not overlap.
+Spawn it with `skills: ["pp-code-rules"]`, or the name of the skill your catalog lists as replacing it; when neither is in your catalog for subagents, paste the project's code rules into the prompt. Slices run in your working tree, not in an isolated copy, which is why their files must not overlap.

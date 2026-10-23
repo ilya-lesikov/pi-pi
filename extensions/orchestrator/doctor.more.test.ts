@@ -322,3 +322,40 @@ describe("environment section", () => {
     expect((await report()).text).toContain("✓ Provider retries: 8, backoff ceiling 60000");
   });
 });
+
+describe("skills section", () => {
+  let skillsDir: string;
+  const saved = process.env.PI_SKILLS_DIR;
+  beforeEach(() => {
+    skillsDir = mkdtempSync(join(tmpdir(), "pp-doctor-skills-"));
+    process.env.PI_SKILLS_DIR = skillsDir;
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.PI_SKILLS_DIR;
+    else process.env.PI_SKILLS_DIR = saved;
+    rmSync(skillsDir, { recursive: true, force: true });
+  });
+  const skill = (name: string) => {
+    mkdirSync(join(skillsDir, name), { recursive: true });
+    writeFileSync(join(skillsDir, name, "SKILL.md"), `---\nname: ${name}\ndescription: ${name} guidance\n---\n\nBody.\n`);
+  };
+
+  it("shows what the agent gets, the settings it cannot apply, and an old name that no longer replaces pi-pi's", async () => {
+    skill("review");
+    skill("my-git");
+    skill("broken");
+    writeGlobal({ skills: { entries: { "my-git": { replaces: "pp-git-work" }, broken: { extends: "my-git" } } } });
+    const { text } = await report();
+    expect(text).toMatch(/✓ 11 skills found, 10 in the agent's catalog/);
+    expect(text).toContain("my-git [global] · replaces pp-git-work");
+    expect(text).toContain('⚠ broken (global setting): "my-git" is not one of pi-pi\'s skills; the setting is ignored.');
+    expect(text).toContain('⚠ Your skill "review" (global) no longer replaces pi-pi\'s, which is now "pp-review"');
+  });
+
+  it("says the overlap check was skipped on an offline run, never that there are none", async () => {
+    skill("deep-review");
+    const { text } = await report();
+    expect(text).toContain("⚠ Skill overlap check skipped: this run stays offline");
+    expect(text).not.toContain("No skill of yours competes");
+  });
+});

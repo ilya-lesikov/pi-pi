@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
-import { completeSimple } from "@earendil-works/pi-ai/compat";
 import { getLogger } from "./log.js";
+import { completeOnce } from "./one-shot.js";
 
 // Asked out of band, so the answer never enters the session. Kept to one word
 // because the reply is parsed, not read: anything but a leading YES is a no.
@@ -34,14 +34,6 @@ export function parseCheckInAdjudication(text: string): boolean {
   return /^[^a-z0-9]*optional\b/i.test(text.trim());
 }
 
-function responseText(message: any): string {
-  const parts = Array.isArray(message?.content) ? message.content : [];
-  return parts
-    .filter((part: any) => part?.type === "text" && typeof part.text === "string")
-    .map((part: any) => part.text)
-    .join("")
-    .trim();
-}
 
 /**
  * Replay the finished turn to its own model with a one-word question appended.
@@ -63,29 +55,13 @@ export function buildAdjudicationContext(pi: ExtensionAPI, ctx: any, contextMess
 
 async function askOutOfBand(pi: ExtensionAPI, ctx: any, contextMessages: any[], finalMessage: any, question: string): Promise<string | undefined> {
   const log = getLogger();
-  const registry = ctx?.modelRegistry;
-  const model = ctx?.model;
-  if (!model || !registry) {
+  if (!ctx?.model || !ctx?.modelRegistry) {
     log.debug({ s: "continuation" }, "no completion surface for the continuation check");
     return undefined;
   }
   try {
     const context = buildAdjudicationContext(pi, ctx, contextMessages, finalMessage, question);
-    const options = { maxTokens: 16, signal: AbortSignal.timeout(ADJUDICATION_TIMEOUT_MS) };
-    // The host's own one-shot completion resolves auth and headers itself; the
-    // provider call below is the path for hosts whose registry predates it.
-    let result: any;
-    if (typeof registry.complete === "function") {
-      result = await registry.complete(model, context, options);
-    } else if (typeof registry.getApiKeyAndHeaders === "function" && typeof completeSimple === "function") {
-      const auth = await registry.getApiKeyAndHeaders(model);
-      if (!auth?.ok) return undefined;
-      result = await completeSimple(model, context, { ...options, apiKey: auth.apiKey, headers: auth.headers });
-    } else {
-      log.debug({ s: "continuation" }, "no completion surface for the continuation check");
-      return undefined;
-    }
-    const answer = responseText(result);
+    const answer = await completeOnce(ctx, context, { maxTokens: 16, signal: AbortSignal.timeout(ADJUDICATION_TIMEOUT_MS) });
     log.debug({ s: "continuation", answer }, "continuation check answered");
     return answer;
   } catch (error: any) {

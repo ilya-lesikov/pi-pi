@@ -75,15 +75,33 @@ After each successful edit or write, the errors and warnings the file's already-
 
 The main prompt contains a compact catalog. Full skill guidance is loaded through `load_skill` and appears as a tagged tool result, so it remains searchable and can be loaded again when no longer salient.
 
-Skill precedence is:
+pi-pi reads the same skill folders as pi, in this order of precedence when two skills share a name:
 
-1. `<project>/.pi/skills`
-2. `~/.pi/skills`
-3. bundled pi-pi skills
+1. the project: `.pi/skills`, then `.agents/skills` in the working directory and each parent up to the repository root (outside a repository, the working directory only). Only while pi trusts the project, as pi does; in bb and in print, JSON or RPC runs, which never ask, trust a project once from a terminal `pi` or with pi's `defaultProjectTrust`.
+2. global: pi's agent folder `skills` (`~/.pi/agent/skills`), `~/.agents/skills`, and the older `~/.pi/skills`. `PI_SKILLS_DIR` replaces all three.
+3. pi-pi's own skills.
 
-A skill may be `<name>/SKILL.md` or a Markdown file directly inside a skills directory. It needs frontmatter with `name` and `description`. Subagents cannot load skills themselves; a skill whose frontmatter also sets `audience: any` can be named in an Agent call's `skills` parameter and is preloaded into that subagent's prompt. Other skills are written for the main agent and are refused there.
+A skill may be `<name>/SKILL.md` anywhere below a skills folder, or a Markdown file directly inside one; hidden folders and `node_modules` are skipped, and symlinked skills are followed, with their references read where they really live. It needs frontmatter with `name` and `description`; `disable-model-invocation: true` keeps it out of the catalog while it stays loadable by name. Subagents cannot load skills themselves; a skill whose frontmatter also sets `audience: any` can be named in an Agent call's `skills` parameter and is preloaded into that subagent's prompt. Other skills are written for the main agent and are refused there. pi's own `/skill:name` commands and skills added through pi's settings or packages are pi's, not part of pi-pi's catalog.
 
-Bundled skills cover feature work, bug work, investigation, git operations, operations on real machines and clusters, review, skill authoring, and the code rules shared with subagents. The agent decides when to load them; `/pp` only shows the catalog and source settings.
+pi-pi's skills cover feature work, bug work, investigation, git operations, operations on real machines and clusters, review, skill authoring, and the code rules shared with subagents. Their names start with `pp-` (`pp-review`, `pp-code-rules`, …), which is reserved: a skill of yours never takes their place by its name. The old names (`review`, `code-rules`, …) still load them until a skill of yours uses one.
+
+`/pp` → Skills lists every skill found and sets how yours relate to pi-pi's, saved per skill under `skills.entries` in the global or project config (a project's entry for a skill replaces the global one whole; `null` there cancels it):
+
+```json
+"skills": { "entries": {
+  "deep-review": { "extends": "pp-review" },
+  "my-git":      { "replaces": "pp-git-work" },
+  "review":      { "standalone": true },
+  "pp-ops-work": { "enabled": false }
+} }
+```
+
+- `extends`: loading the pi-pi skill returns its text followed by yours, marked as the user's and winning where they disagree; yours leaves the catalog. Extensions set globally come before those set in the project.
+- `replaces`: yours is listed in its place, and loading the pi-pi skill — as pi-pi's other skills tell the agent to — returns yours, with any extensions after it. A project's replacement wins over a global one.
+- `standalone`: keep both; overlaps with pi-pi's skills are no longer reported for it.
+- `enabled: false`: turns one skill off. `audience` overrides whether a skill of yours that extends or replaces nothing can go to subagents; one that does goes as the pi-pi skill it extends or replaces.
+
+Changes apply to the next skill load and the next worker spawned. Diagnostics, and Check overlaps… in the Skills menu, ask the session's model which of your skills compete with pi-pi's — names and descriptions only — and say so when the check could not run.
 
 ## Workers
 

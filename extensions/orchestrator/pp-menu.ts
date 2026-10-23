@@ -52,7 +52,7 @@ import {
 import { compareModelVersion } from "./model-version.js";
 import { clearAllPauses } from "./rate-limit-fallback.js";
 import { captureAvailableModels, mainUnavailableMessage } from "./event-handlers.js";
-import { enabledSkillLayers, listLayeredSkills } from "./skills-manifest.js";
+import { showSkillsMenu, type SkillsMenuKit } from "./pp-skills-menu.js";
 import { buildPoolRoster } from "./agents/registry.js";
 import { setLogLevel } from "./log.js";
 import { DEFAULT_KEEP_FRACTION, DEFAULT_HEADROOM_TOKENS, DEFAULT_MAX_PROMPT_TOKENS } from "./promptcap/limits.js";
@@ -873,31 +873,27 @@ async function showContextSettings(orchestrator: Orchestrator, ctx: any): Promis
   }
 }
 
-async function showSkillsSettings(orchestrator: Orchestrator, ctx: any): Promise<void> {
-  const layers: Array<{ key: keyof PiPiConfig["skills"]; label: string; desc: string }> = [
-    { key: "loadBundled", label: "Load bundled skills", desc: "Skills shipped with pi-pi" },
-    { key: "loadGlobal", label: "Load global skills", desc: "Skills under ~/.pi/skills" },
-    { key: "loadProject", label: "Load project skills", desc: "Skills under <project>/.pi/skills" },
-  ];
-  for (;;) {
-    const enabled = orchestrator.config.skills;
-    const skills = listLayeredSkills(orchestrator.cwd, enabledSkillLayers(enabled));
-    const options: OptionInput[] = [
-      ...layers.map((layer) => opt(`${layer.label}: ${enabled[layer.key] ? "ON" : "OFF"}`, layer.desc)),
-      opt("List skills", `${skills.length} skills available to the agent`),
-      opt(BACK, "Return to the previous menu"),
-    ];
-    const choice = await selectOption(ctx, "Skills", options);
-    if (!choice || choice === BACK) return;
-    const layer = layers.find((entry) => choice.startsWith(`${entry.label}:`));
-    if (layer) {
-      await showBooleanSetting(orchestrator, ctx, layer.label, ["skills", layer.key], layer.desc, `Do not ${layer.label.toLowerCase()}`);
-      continue;
-    }
-    if (choice === "List skills") {
-      await showReport(ctx, "pi-pi · skills", skills.map((skill) => `${skill.name} (${skill.layer}): ${skill.description}${skill.shadows.length ? ` — shadows ${skill.shadows.join(", ")}` : ""}`).join("\n") || "No skills available.");
-    }
-  }
+function skillsMenuKit(orchestrator: Orchestrator): SkillsMenuKit {
+  return {
+    select: selectOption,
+    askText: async (ctx, question) => {
+      const holdsAgent = !menuOf(ctx);
+      if (holdsAgent) orchestrator.interactivePromptOpen = true;
+      try {
+        const result = await askUser(ctx, { question, options: [], allowFreeform: true, allowComment: false, allowMultiple: false });
+        return result && !isCancel(result) && result.kind === "freeform" ? result.text : undefined;
+      } finally {
+        if (holdsAgent) orchestrator.interactivePromptOpen = false;
+      }
+    },
+    pickScope: (ctx) => pickScope(ctx, orchestrator),
+    readLayer: (scope) => readLayer(orchestrator, scope),
+    write: (scope, keyPath, value) => applyConfigChange(orchestrator, scope, keyPath, value),
+    clear: (scope, keyPath) => clearConfigOverride(orchestrator, scope, keyPath),
+    report: showReport,
+    layerSetting: (ctx, title, keyPath, description) => showBooleanSetting(orchestrator, ctx, title, keyPath, description, `Do not ${description.charAt(0).toLowerCase()}${description.slice(1)}`),
+    notify: (ctx, message, level) => notice(ctx, message, level),
+  };
 }
 
 async function showPromptcapSettings(orchestrator: Orchestrator, ctx: any): Promise<void> {
@@ -1832,7 +1828,7 @@ async function showSettings(orchestrator: Orchestrator, ctx: any): Promise<void>
       opt("Providers", `${config.providers.order.map((p) => PROVIDER_LABEL[p]).join(" › ")}`),
       opt("Models", models),
       opt("Agents", `main ${refLabel(config.agents.main.model)} · pools ${pools} · max ${config.agents.maxConcurrentSubagents} workers`),
-      opt("Skills", "Bundled/global/project skill sources and catalog"),
+      opt("Skills", "Which skills the agent has, and how yours extend or replace pi-pi's"),
       opt("Context", "AGENTS.md / CLAUDE.md injection (global/ancestor/project)"),
       opt("Prompt size", "How much of the conversation reaches the model, and when old tool calls fold away"),
       opt("Commands", "Shell commands to run after file edits (formatters, linters)"),
@@ -1845,7 +1841,7 @@ async function showSettings(orchestrator: Orchestrator, ctx: any): Promise<void>
     if (choice === "Providers") await showProvidersSettings(orchestrator, ctx);
     else if (choice === "Models") await showModelsSettings(orchestrator, ctx);
     else if (choice === "Agents") await showAgentsSettings(orchestrator, ctx);
-    else if (choice === "Skills") await showSkillsSettings(orchestrator, ctx);
+    else if (choice === "Skills") await showSkillsMenu(skillsMenuKit(orchestrator), orchestrator, ctx);
     else if (choice === "Context") await showContextSettings(orchestrator, ctx);
     else if (choice === "Prompt size") await showPromptcapSettings(orchestrator, ctx);
     else if (choice === "Commands") await showCommandsSettings(orchestrator, ctx);
@@ -1872,6 +1868,7 @@ export async function showPpMenu(orchestrator: Orchestrator, ctx: any): Promise<
       opt("Workers", workersSummary(orchestrator)),
       opt("Usage", "Session token usage and cost breakdown"),
       opt("Settings", "Providers, models, agents, and everything else"),
+      opt("Skills", "Which skills the agent has, and how yours extend or replace pi-pi's"),
       opt(SUPPORT_BUNDLE, "Write a note and the logs to a local folder; nothing is sent"),
       opt(DIAGNOSTICS, "Check credentials, providers, tools and config"),
       opt(CLOSE, "Return to the prompt"),
@@ -1881,6 +1878,7 @@ export async function showPpMenu(orchestrator: Orchestrator, ctx: any): Promise<
     else if (choice === "Workers") await showWorkers(orchestrator, ctx);
     else if (choice === "Usage") await showUsage(ctx);
     else if (choice === "Settings") await showSettings(orchestrator, ctx);
+    else if (choice === "Skills") await showSkillsMenu(skillsMenuKit(orchestrator), orchestrator, ctx);
     else if (choice === SUPPORT_BUNDLE) await showReportMenu(orchestrator, ctx);
     else if (choice === DIAGNOSTICS) {
       const { runDoctor } = await import("./doctor.js");

@@ -1,5 +1,5 @@
 ---
-name: ops-work
+name: pp-ops-work
 description: Load BEFORE diagnosing or acting on a real machine, server, cluster or remote host, including the user's own laptop or desktop — anything over ssh, kubectl, helm, sudo, systemctl, a cloud CLI, or a package manager on a system rather than in a project ("install X on the server", "prepare my VPS", "deploy to the cluster", "test this in my kind cluster", "configure nginx", "my laptop won't charge", "wifi keeps dropping", "почини на сервере", "разверни в кластере", "ноутбук не заряжается"). Covers identifying the target, read-only diagnosis first, recoverability, confirming destructive steps, secrets, and verifying after.
 ---
 
