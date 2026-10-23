@@ -22,7 +22,7 @@ import type { WorkerWidget } from "./workers/ui.js";
 import type { PromptGuard } from "./promptcap/guard.js";
 import type { LspManager } from "./lsp/manager.js";
 import { getLogger } from "./log.js";
-import { notice } from "./notices.js";
+import { notice, report } from "./notices.js";
 
 function isEnabled(value: { enabled?: boolean } | undefined): boolean {
   return value?.enabled !== false;
@@ -63,7 +63,8 @@ export class Orchestrator {
   /** ask_user and confirm questions waiting for the end of the turn, or open. */
   questions = new PendingQuestions({
     send: (message, options) => this.pi.sendMessage(message as any, options as any),
-    warn: (text) => notice(this.lastCtx, text, "warning"),
+    // bb shows nothing said while idle until a turn opens; a report it shows at once.
+    warn: (text) => void report(this.lastCtx, "Your answer", text, "warning"),
   });
   /** Where the root session's workers write their transcripts; null without a session id. */
   workerTranscripts: TranscriptStore | null = null;

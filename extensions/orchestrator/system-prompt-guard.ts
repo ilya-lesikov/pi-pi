@@ -36,18 +36,28 @@ export class SystemPromptGuard {
   /** The payload with pi's prompt put back to pi-pi's; undefined when nothing needs changing. */
   rewrite(payload: unknown, current: string | undefined): unknown {
     if (!this.unprompted || !this.rendered) return undefined;
-    const stale = new Set([this.base, current].filter((text): text is string => typeof text === "string" && text.length > 0 && text !== this.rendered));
+    const rendered = this.rendered;
+    const stale = new Set([this.base, current].filter((text): text is string => typeof text === "string" && text.length > 0 && text !== rendered));
     if (stale.size === 0) return undefined;
+    // pi rebuilds its base when the tools or resources change, which keeps its opening.
+    const opening = this.base && this.base.length >= OPENING ? this.base.slice(0, OPENING) : undefined;
+    const isStale = (text: string) => text !== rendered && (stale.has(text) || (opening !== undefined && text.startsWith(opening)));
     let replaced = 0;
+    // Copies only what leads to a replaced string; everything else stays shared.
     const walk = (value: unknown): unknown => {
       if (typeof value === "string") {
-        if (!stale.has(value)) return value;
+        if (!isStale(value)) return value;
         replaced++;
-        return this.rendered;
+        return rendered;
       }
-      if (Array.isArray(value)) return value.map(walk);
+      if (Array.isArray(value)) {
+        const next = value.map(walk);
+        return next.some((item, i) => item !== value[i]) ? next : value;
+      }
       if (value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
-        return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, walk(inner)]));
+        const entries = Object.entries(value);
+        const next = entries.map(([key, inner]) => [key, walk(inner)] as const);
+        return next.some(([, inner], i) => inner !== entries[i]![1]) ? Object.fromEntries(next) : value;
       }
       return value;
     };
@@ -57,6 +67,9 @@ export class SystemPromptGuard {
     return next;
   }
 }
+
+/** How much of pi's base prompt identifies a rebuilt one. */
+const OPENING = 200;
 
 export function registerSystemPromptGuard(pi: ExtensionAPI, guard: SystemPromptGuard): void {
   pi.on("agent_start", async () => guard.runStarted());

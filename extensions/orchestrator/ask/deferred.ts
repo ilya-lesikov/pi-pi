@@ -59,8 +59,8 @@ export class PendingQuestions {
   private showing: { controller: AbortController; afterRun: boolean } | null = null;
   /** An answer steered into a run that goes on with the user's own message first, until the model has it. */
   private unseen: { question: Question; text: string } | null = null;
-  /** An answer sent to start a run of its own, until the run takes it in. */
-  private starting: { id: string; message: AnswerMessage; timer: ReturnType<typeof setTimeout> } | null = null;
+  /** An answer sent to start a run of its own, until that run starts. */
+  private starting: { id: string; timer: ReturnType<typeof setTimeout> } | null = null;
   private running = false;
   private generation = 0;
   private sequence = 0;
@@ -170,16 +170,16 @@ export class PendingQuestions {
 
   /** A message entered the conversation: an answer in it has reached the model's context. */
   messageStarted(message: any): void {
-    if (message?.role !== "custom" || message.customType !== ANSWER_TYPE) return;
-    this.unseen = null;
-    if (this.starting && message.details?.answerId === this.starting.id) {
-      clearTimeout(this.starting.timer);
-      this.starting = null;
-    }
+    if (message?.role === "custom" && message.customType === ANSWER_TYPE) this.unseen = null;
   }
 
   runStarted(): void {
     this.running = true;
+    // Nothing else can start a run between the answer's send and this: the run is the answer's.
+    if (this.starting) {
+      clearTimeout(this.starting.timer);
+      this.starting = null;
+    }
   }
 
   /** The session is going away, or was replaced: nothing registered or open survives it. */
@@ -231,14 +231,11 @@ export class PendingQuestions {
       // A run that goes on reads only what is steered into it, one message a
       // request, the user's first: tools wait until the answer is in. After
       // the run, a run something else started meanwhile goes on the same way.
-      if (runGoesOn || (afterRun && answer.wake && this.running)) {
-        this.unseen = { question, text: answer.text };
-        this.host.send(message, { deliverAs: "steer", triggerTurn: true });
-      }
+      if (runGoesOn) this.steer(question, message);
       // Into the conversation at once, so whatever runs next sees it, whoever starts that run.
       else if (!answer.wake) this.host.send(message, { triggerTurn: false });
       else if (!afterRun) this.host.send(message, { deliverAs: "followUp", triggerTurn: true });
-      else this.startRun(message, ctx, this.generation);
+      else this.startRun(question, message, ctx, this.generation);
     } catch (error: any) {
       getLogger().warn({ s: "ask", tool: question.tool, err: error?.message }, "delivering an answer failed");
     }
@@ -250,30 +247,39 @@ export class PendingQuestions {
    * has not taken the answer in soon after is given up on, and the answer is
    * kept for the user's next message instead.
    */
-  private startRun(message: AnswerMessage, ctx: any, generation: number): void {
+  private startRun(question: Question, message: AnswerMessage, ctx: any, generation: number): void {
     if (generation !== this.generation) return;
+    // A run something else started meanwhile (a worker's update) goes on with the answer instead.
     if (this.running) {
-      this.host.send(message, { deliverAs: "steer", triggerTurn: true });
+      this.steer(question, message);
       return;
     }
     if (typeof ctx?.isIdle === "function" && !ctx.isIdle()) {
-      setTimeout(() => this.startRun(message, ctx, generation), ANSWER_RETRY_MS).unref?.();
+      setTimeout(() => this.startRun(question, message, ctx, generation), ANSWER_RETRY_MS).unref?.();
       return;
     }
     const id = `a${++this.sequence}`;
-    const sent = { ...message, details: { ...message.details, answerId: id } };
     const timer = setTimeout(() => {
       if (this.starting?.id !== id) return;
       this.starting = null;
       getLogger().warn({ s: "ask" }, "the run for an answer did not start; keeping the answer for the next message");
       try {
-        this.host.send({ ...sent, details: { ...sent.details, answerId: undefined } }, { triggerTurn: false });
+        this.host.send(message, { triggerTurn: false });
       } catch {}
       this.host.warn("pi did not start the agent on your answer. It is kept in the conversation: send a message to continue.");
     }, ANSWER_START_MS);
     timer.unref?.();
-    this.starting = { id, message: sent, timer };
-    this.host.send(sent, { triggerTurn: true });
+    this.starting = { id, timer };
+    this.host.send({ ...message, details: { ...message.details, answerId: id } }, { triggerTurn: true });
+  }
+
+  /**
+   * Into a run that goes on: it reads only what is steered into it, one
+   * message a request, so tools wait until the answer is in.
+   */
+  private steer(question: Question, message: AnswerMessage): void {
+    this.unseen = { question, text: message.content };
+    this.host.send(message, { deliverAs: "steer", triggerTurn: true });
   }
 
   private notify(open: boolean): void {

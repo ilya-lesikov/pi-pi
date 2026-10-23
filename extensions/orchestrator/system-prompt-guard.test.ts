@@ -28,6 +28,19 @@ describe("SystemPromptGuard", () => {
     expect(guard.rewrite(payload("BASE"), "Superseded.")).toEqual(payload("PI-PI"));
   });
 
+  it("also swaps a base pi rebuilt during the last run, which keeps its opening", () => {
+    const base = `You are pi. ${"x".repeat(300)}`;
+    const guard = new SystemPromptGuard();
+    guard.prompted(base, "PI-PI");
+    guard.runStarted();
+    guard.runEnded();
+    guard.runStarted();
+    const rebuilt = payload(`${base}\nNew tool section.`);
+    expect(guard.rewrite(rebuilt, "PI-PI")).toEqual(payload("PI-PI"));
+    // Untouched parts are not copied.
+    expect((guard.rewrite(rebuilt, "PI-PI") as any).messages).toBe(rebuilt.messages);
+  });
+
   it("does nothing before pi-pi has built a prompt", () => {
     const guard = new SystemPromptGuard();
     guard.runStarted();

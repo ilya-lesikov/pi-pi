@@ -383,8 +383,27 @@ describe("ask_user and confirm under bb", () => {
       await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
       expect(asking.sent[0]!.options).toEqual({ triggerTurn: true });
       await vi.advanceTimersByTimeAsync(ANSWER_START_MS);
+      expect(asking.sent[1]!.message.details).not.toHaveProperty("answerId");
       expect(asking.sent[1]).toEqual({ message: expect.objectContaining({ content: expect.stringMatching(/^User confirmed: yes/) }), options: { triggerTurn: false } });
       expect(asking.warnings).toEqual(["pi did not start the agent on your answer. It is kept in the conversation: send a message to continue."]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes a run that starts on an after-run answer as delivered, however long it takes to reach the model", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { forms } = plugin(() => ({ state: "submitted", value: { kind: "confirm", decision: "yes" } }), { kinds: ["ask", "confirm"] });
+      const { ctx, asking } = tools(forms);
+      await asking.registered.get("confirm").execute("id", { question: "Go?" }, undefined, undefined, ctx);
+      await asking.questions.turnEnded(ctx, EXPLAINED);
+      asking.questions.settled({ ...ctx, isIdle: () => true });
+      await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
+      asking.questions.runStarted();
+      await vi.advanceTimersByTimeAsync(ANSWER_START_MS * 2);
+      expect(asking.sent).toHaveLength(1);
+      expect(asking.warnings).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
@@ -402,7 +421,8 @@ describe("ask_user and confirm under bb", () => {
     expect(asking.sent).toEqual([]);
     idle = true;
     await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
-    asking.questions.messageStarted(asking.sent[0]!.message);
+    asking.questions.runStarted();
+    asking.questions.settled(busyCtx);
 
     await asking.registered.get("confirm").execute("id", { question: "Again?" }, undefined, undefined, busyCtx);
     await asking.questions.turnEnded(busyCtx, EXPLAINED);
@@ -411,6 +431,25 @@ describe("ask_user and confirm under bb", () => {
     asking.questions.runStarted();
     await vi.waitFor(() => expect(asking.sent).toHaveLength(2));
     expect(asking.sent[1]!.options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    expect(asking.questions.blockReason("bash")).toMatch(/^Not run: the user has answered your question \("Again\?"\)/);
+  });
+
+  it("steers an answer that waited out a compaction into a run that started meanwhile, and holds tools until it is in", async () => {
+    const { forms } = plugin(() => ({ state: "submitted", value: { kind: "confirm", decision: "no" } }), { kinds: ["ask", "confirm"] });
+    const { ctx, asking } = tools(forms);
+    const busyCtx = { ...ctx, isIdle: () => false };
+    await asking.registered.get("confirm").execute("id", { question: "Drop it?" }, undefined, undefined, busyCtx);
+    await asking.questions.turnEnded(busyCtx, EXPLAINED);
+    asking.questions.settled(busyCtx);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(asking.sent).toEqual([]);
+    asking.questions.runStarted();
+    await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
+    expect(asking.sent[0]!.options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    expect(asking.questions.blockReason("bash")).toMatch(/^Not run: the user has answered your question \("Drop it\?"\).*User declined/s);
+    // pi takes it into the run as a custom message.
+    asking.questions.messageStarted({ role: "custom", ...asking.sent[0]!.message });
+    expect(asking.questions.blockReason("bash")).toBeUndefined();
   });
 
   it("after the run, lets a reply typed in the chat through to the agent and takes the form down", async () => {
