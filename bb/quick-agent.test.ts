@@ -7,14 +7,19 @@ import { createQuickAgent, PI_PI_PACKAGE } from "./quick-agent.js";
 // A stand-in for pi: `list` names a pi-pi directory, the check and the request
 // behave as FAKE_CHECK and FAKE_MODE say, and every run is logged as a JSON line.
 const FAKE_PI = `#!/usr/bin/env node
+(() => {
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 const args = process.argv.slice(2);
 const log = (entry) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ ...entry, args, cwd: process.cwd(), at: Date.now() }) + "\\n");
 if (args[0] === "list") {
   log({ kind: "list" });
-  process.stdout.write("User packages:\\n  npm:other\\n    " + process.env.FAKE_OTHER + "\\n  " + process.env.FAKE_PIPI + "\\n    " + process.env.FAKE_PIPI + "\\n");
-  process.exit(0);
+  const dim = (text) => process.env.FAKE_COLOR ? "\\x1b[2m" + text + "\\x1b[22m" : text;
+  setTimeout(() => {
+    process.stdout.write("User packages:\\n  npm:other\\n" + dim("    " + process.env.FAKE_OTHER) + "\\n  " + process.env.FAKE_PIPI + "\\n" + dim("    " + process.env.FAKE_PIPI) + "\\n");
+    process.exit(0);
+  }, Number(process.env.FAKE_LIST_DELAY ?? 0));
+  return;
 }
 if (args.includes("--pp-agent-check")) {
   log({ kind: "check" });
@@ -27,7 +32,8 @@ let input = "";
 process.stdin.setEncoding("utf8").on("data", (chunk) => { input += chunk; }).on("end", () => {
   const mode = process.env.FAKE_MODE;
   if (mode === "hang") {
-    const grandchild = spawn("sleep", ["30"], { stdio: "ignore" });
+    // Deaf to SIGTERM, so only the group's SIGKILL ends it once pi is gone.
+    const grandchild = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });
     log({ kind: "run", input, pid: process.pid, grandchild: grandchild.pid });
     setInterval(() => {}, 1000);
     return;
@@ -37,6 +43,7 @@ process.stdin.setEncoding("utf8").on("data", (chunk) => { input += chunk; }).on(
   if (mode === "empty") process.exit(0);
   setTimeout(() => { process.stdout.write("  Title for " + input.length + " chars\\n\\n"); process.exit(0); }, mode === "slow" ? 300 : 0);
 });
+})();
 `;
 
 let root: string;
@@ -70,16 +77,16 @@ beforeAll(() => {
 
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
+const FAKE_SWITCHES = ["FAKE_MODE", "FAKE_CHECK", "FAKE_COLOR", "FAKE_LIST_DELAY"];
+
 beforeEach(() => {
   logFile = join(root, `log-${Math.random().toString(36).slice(2)}.jsonl`);
   process.env.FAKE_LOG = logFile;
-  delete process.env.FAKE_MODE;
-  delete process.env.FAKE_CHECK;
+  for (const name of FAKE_SWITCHES) delete process.env[name];
 });
 
 afterEach(() => {
-  delete process.env.FAKE_MODE;
-  delete process.env.FAKE_CHECK;
+  for (const name of FAKE_SWITCHES) delete process.env[name];
 });
 
 describe("the quick agent's AI service", () => {
@@ -93,6 +100,22 @@ describe("the quick agent's AI service", () => {
     expect(run.args.join(" ")).not.toContain("README");
     expect(run.cwd.startsWith(join(tmpdir(), "pi-pi-quick-"))).toBe(true);
     expect(existsSync(run.cwd)).toBe(false);
+  });
+
+  it("finds pi-pi in a coloured `pi list` too", async () => {
+    process.env.FAKE_COLOR = "1";
+    await agent().complete("a", new AbortController().signal);
+    expect(entries().pop().args[4]).toBe(join(root, "pi-pi"));
+  });
+
+  it("stops waiting for a slow lookup of pi-pi when bb stops waiting", async () => {
+    process.env.FAKE_LIST_DELAY = "3000";
+    const controller = new AbortController();
+    const started = Date.now();
+    const pending = agent().complete("a", controller.signal);
+    setTimeout(() => controller.abort(new Error("gave up")), 100);
+    await expect(pending).rejects.toThrow("gave up");
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 
   it("finds pi-pi once, and not at all when its directory is configured", async () => {
@@ -138,6 +161,36 @@ describe("the quick agent's AI service", () => {
     const runs = entries().filter((entry) => entry.kind === "run");
     expect(runs.map((entry) => entry.input)).toEqual(["one", "three"]);
     expect(runs[1].at - runs[0].at).toBeGreaterThanOrEqual(250);
+  });
+
+  it("refuses new and queued requests and kills running ones once the plugin stops", async () => {
+    process.env.FAKE_MODE = "hang";
+    const quick = agent({ maxConcurrent: 1 });
+    const running = quick.complete("one", new AbortController().signal);
+    await expect.poll(() => entries().find((entry) => entry.kind === "run"), { timeout: 5000 }).toBeTruthy();
+    const queued = quick.complete("two", new AbortController().signal);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    quick.stopAll();
+    await expect(queued).rejects.toThrow("shutting down");
+    await expect(running).rejects.toThrow();
+    await expect(quick.complete("three", new AbortController().signal)).rejects.toThrow("shutting down");
+    const run = entries().find((entry) => entry.kind === "run");
+    await expect.poll(() => alive(run.pid) || alive(run.grandchild), { timeout: 5000 }).toBe(false);
+    expect(entries().filter((entry) => entry.kind === "run")).toHaveLength(1);
+  });
+
+  it("checks again after a request fails, and survives a reset while it checks", async () => {
+    const quick = agent();
+    expect(await quick.status()).toEqual({ ready: true });
+    const controller = new AbortController();
+    controller.abort();
+    await expect(quick.complete("x", controller.signal)).rejects.toThrow();
+    process.env.FAKE_MODE = "fail";
+    await expect(quick.complete("x", new AbortController().signal)).rejects.toThrow("not usable");
+    const pending = quick.status();
+    quick.reset();
+    expect(await pending).toEqual({ ready: true });
+    expect(entries().filter((entry) => entry.kind === "check")).toHaveLength(2);
   });
 
   it("is ready once pi-pi can run the quick agent, and remembers it", async () => {

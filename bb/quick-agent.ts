@@ -41,11 +41,14 @@ export function createQuickAgent(options: QuickAgentOptions) {
   let located: { key: string; path: Promise<string> } | null = null;
   let checked: { at: number; status: Promise<QuickStatus> } | null = null;
   let running = 0;
-  const waiting: Array<() => void> = [];
+  const waiting: Array<{ take: () => void; drop: (error: Error) => void }> = [];
+  let stopped = false;
+  const stoppedError = () => new Error("pi-pi's bb plugin is shutting down");
 
   const run = (command: string, args: string[], { input, cwd, signal, timeoutMs }: { input?: string; cwd?: string; signal?: AbortSignal; timeoutMs: number }) =>
     new Promise<RunResult>((resolve, reject) => {
       if (signal?.aborted) return reject(abortError(signal));
+      if (stopped) return reject(stoppedError());
       // Its own process group, so a kill reaches whatever pi started too.
       const child = spawn(command, args, { cwd, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
       children.add(child);
@@ -85,8 +88,8 @@ export function createQuickAgent(options: QuickAgentOptions) {
   const locate = async (piCommand: string): Promise<string> => {
     const result = await run(piCommand, ["list"], { timeoutMs: LIST_TIMEOUT_MS });
     if (result.code !== 0) throw new Error(`\`${piCommand} list\` failed: ${lastLine(result.stderr) || `exit code ${result.code}`}`);
-    // Each package's directory is an indented line under its source.
-    for (const line of result.stdout.split("\n")) {
+    // Each package's directory is an indented line under its source, dimmed when pi is made to colour a pipe.
+    for (const line of result.stdout.replace(/\x1b\[[0-9;]*m/g, "").split("\n")) {
       const path = line.trim();
       if (!line.startsWith("    ") || !path.startsWith("/")) continue;
       try {
@@ -132,32 +135,38 @@ export function createQuickAgent(options: QuickAgentOptions) {
   const acquire = (signal: AbortSignal) =>
     new Promise<void>((resolve, reject) => {
       if (signal.aborted) return reject(abortError(signal));
+      if (stopped) return reject(stoppedError());
       if (running < maxConcurrent) {
         running++;
         return resolve();
       }
-      const take = () => {
-        signal.removeEventListener("abort", onAbort);
-        running++;
-        resolve();
+      const entry = {
+        take: () => {
+          signal.removeEventListener("abort", onAbort);
+          running++;
+          resolve();
+        },
+        drop: (error: Error) => {
+          signal.removeEventListener("abort", onAbort);
+          waiting.splice(waiting.indexOf(entry), 1);
+          reject(error);
+        },
       };
-      const onAbort = () => {
-        waiting.splice(waiting.indexOf(take), 1);
-        reject(abortError(signal));
-      };
-      waiting.push(take);
+      const onAbort = () => entry.drop(abortError(signal));
+      waiting.push(entry);
       signal.addEventListener("abort", onAbort, { once: true });
     });
   const release = () => {
     running--;
-    waiting.shift()?.();
+    waiting.shift()?.take();
   };
 
   return {
     async status(): Promise<QuickStatus> {
-      if (checked) {
-        const status = await checked.status;
-        if (Date.now() - checked.at < (status.ready ? READY_FOR_MS : NOT_READY_FOR_MS)) return status;
+      const cached = checked;
+      if (cached) {
+        const status = await cached.status;
+        if (Date.now() - cached.at < (status.ready ? READY_FOR_MS : NOT_READY_FOR_MS)) return status;
       }
       const current = { at: Date.now(), status: check() };
       checked = current;
@@ -166,21 +175,26 @@ export function createQuickAgent(options: QuickAgentOptions) {
 
     async complete(prompt: string, signal: AbortSignal): Promise<string> {
       if (signal.aborted) throw abortError(signal);
-      const { command, args } = await launch();
-      await acquire(signal);
-      let dir: string | null = null;
       try {
-        // An empty directory: pi-pi reads no project's config, and what it writes there goes with it.
-        dir = await mkdtemp(join(tmpdir(), "pi-pi-quick-"));
-        const result = await run(command, args, { input: prompt, cwd: dir, signal, timeoutMs: ceilingMs });
-        const answer = result.stdout.trim();
-        if (result.code === 0 && answer) return answer;
+        // A cold lookup of pi-pi is shared and runs on; only this request stops waiting for it.
+        const { command, args } = await untilAborted(launch(), signal);
+        await acquire(signal);
+        let dir: string | null = null;
+        try {
+          // An empty directory: pi-pi reads no project's config, and what it writes there goes with it.
+          dir = await mkdtemp(join(tmpdir(), "pi-pi-quick-"));
+          const result = await run(command, args, { input: prompt, cwd: dir, signal, timeoutMs: ceilingMs });
+          const answer = result.stdout.trim();
+          if (result.code === 0 && answer) return answer;
+          throw result.code === 0 ? new Error("pi returned no answer") : failure(result);
+        } finally {
+          release();
+          if (dir) await rm(dir, { recursive: true, force: true }).catch((error) => options.warn(`could not remove ${dir}: ${error instanceof Error ? error.message : String(error)}`));
+        }
+      } catch (error) {
         // What made this fail may be what the status says is fine.
         checked = null;
-        throw result.code === 0 ? new Error("pi returned no answer") : failure(result);
-      } finally {
-        release();
-        if (dir) await rm(dir, { recursive: true, force: true }).catch((error) => options.warn(`could not remove ${dir}: ${error instanceof Error ? error.message : String(error)}`));
+        throw error;
       }
     },
 
@@ -189,15 +203,19 @@ export function createQuickAgent(options: QuickAgentOptions) {
       checked = null;
     },
 
-    /** Kill every run still going, for the plugin's shutdown. */
+    /** Refuse new runs, drop the queued ones and kill the rest, for the plugin's shutdown. */
     stopAll(): void {
+      stopped = true;
+      for (const entry of [...waiting]) entry.drop(stoppedError());
       for (const child of children) kill(child);
     },
   };
 }
 
+// The whole group, and SIGKILL after the grace whether or not pi itself is
+// gone: what it started may outlive it.
 function kill(child: ChildProcess): void {
-  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
+  if (child.pid === undefined) return;
   const signal = (name: NodeJS.Signals) => {
     try {
       if (process.platform === "win32") child.kill(name);
@@ -205,7 +223,15 @@ function kill(child: ChildProcess): void {
     } catch {}
   };
   signal("SIGTERM");
-  setTimeout(() => { if (child.exitCode === null && child.signalCode === null) signal("SIGKILL"); }, KILL_GRACE_MS).unref();
+  setTimeout(() => signal("SIGKILL"), KILL_GRACE_MS).unref();
+}
+
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 function abortError(signal: AbortSignal): Error {

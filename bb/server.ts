@@ -142,17 +142,20 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   };
 
   const settings = bb.settings.define({
-    piCommand: { type: "string", label: "pi command", description: "How bb's server starts pi for the quick agent (thread titles, commit messages)", default: "pi" },
+    piCommand: { type: "string", label: "pi command", description: "The pi executable bb's server runs for the quick agent (thread titles, commit messages): a name on its PATH or a full path, without arguments", default: "pi" },
     piPiPath: { type: "string", label: "pi-pi directory", description: `Where ${PI_PI_PACKAGE} is installed; empty finds it with \`pi list\`` },
   });
   const quick = createQuickAgent({ settings: () => settings.get(), warn: (message) => bb.log.warn(message) });
   settings.onChange(() => quick.reset());
-  bb.experimental_aiServices.register({
-    id: "pi-pi",
-    displayName: "pi-pi quick agent",
-    complete: (prompt, { signal }) => quick.complete(prompt, signal),
-    status: () => quick.status(),
-  });
+  // Experimental in bb: a bb without it still gets the rest of the plugin.
+  if (bb.experimental_aiServices) {
+    bb.experimental_aiServices.register({
+      id: "pi-pi",
+      displayName: "pi-pi quick agent",
+      complete: (prompt, { signal }) => quick.complete(prompt, signal),
+      status: () => quick.status(),
+    });
+  } else bb.log.warn("this bb has no AI services; the quick agent cannot write its thread titles");
   bb.background.service("quick-agent", {
     start: (signal) => new Promise<void>((resolve) => {
       signal.addEventListener("abort", () => {
