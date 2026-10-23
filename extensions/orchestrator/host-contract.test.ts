@@ -17,19 +17,19 @@ describe("stock pi contract — the retry predicate", () => {
   });
 
   it.runIf(pi)("still does not recognize the status pi-pi adds, so the patch is still needed", () => {
-    const patterns = block(pi!, "var RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([");
-    expect(patterns).toContain('"429"');
-    expect(patterns).not.toContain('"499"');
+    const retryable = providerErrorPattern(pi!, "RETRYABLE_PROVIDER_ERROR_PATTERN");
+    expect(retryable.test("429 status code (no body)")).toBe(true);
+    expect(retryable.test("499 status code (no body)")).toBe(false);
   });
 
   // The patch adds to pi's answer, so it must not resurrect what pi refuses
-  // outright. It mirrors this list; a marker added here and not there is a
+  // outright. It mirrors pi's list; a marker pi has and the patch lacks is a
   // spent quota retried until the attempts run out.
-  it.runIf(pi)("still refuses a spent quota with the markers the patch mirrors", () => {
-    const patterns = block(pi!, "var NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([");
-    for (const marker of ["GoUsageLimitError", "FreeUsageLimitError", "available balance", "insufficient_quota", "out of budget", "quota exceeded", "billing"]) {
-      expect(patterns, `pi refuses ${marker}; provider-retry.ts must too`).toContain(marker);
-      expect(isUnrecognizedTransportError(`499 status code: ${marker}`)).toBe(false);
+  it.runIf(pi)("still refuses a spent quota with markers the patch also refuses", () => {
+    const markers = providerErrorList(pi!, "NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN");
+    expect(markers).toContain("insufficient_quota");
+    for (const marker of markers) {
+      expect(isUnrecognizedTransportError(`499 status code: ${marker}`), `pi refuses ${marker}; provider-retry.ts must too`).toBe(false);
     }
     expect(isUnrecognizedTransportError("499 status code (no body)")).toBe(true);
   });
@@ -81,6 +81,26 @@ function piOnPath(): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * The patterns pi passes to `buildProviderErrorPattern` for one of its retry
+ * lists, as written in its source. Whether the assignment carries `var` has
+ * changed between pi releases, so only the name is matched.
+ */
+function providerErrorList(file: string, name: string): string[] {
+  const marker = ` ${name} = buildProviderErrorPattern([`;
+  const text = block(file, marker, 4000).slice(marker.length);
+  // String literals up to the first thing that is not one: a pattern may itself contain "])".
+  const literals = text.match(/^(?:\s*"(?:[^"\\]|\\.)*"\s*,?)*/)![0];
+  return [...literals.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((match) => JSON.parse(`"${match[1]}"`) as string);
+}
+
+/** One of pi's retry lists as the regex pi builds from it. */
+function providerErrorPattern(file: string, name: string): RegExp {
+  const list = providerErrorList(file, name);
+  expect(list.length).toBeGreaterThan(0);
+  return new RegExp(list.join("|"), "i");
 }
 
 /** Whether a needle appears anywhere in a file too large to hold in memory. */

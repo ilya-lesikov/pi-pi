@@ -124,6 +124,11 @@ describe("pi's retry predicate", () => {
     expect(isUnrecognizedTransportError(undefined)).toBe(false);
   });
 
+  it("leaves a spent quota alone however the gateway spelled it", () => {
+    expect(isUnrecognizedTransportError("499 status code: subscription_sharing_usage_limit_exceeded")).toBe(false);
+    expect(isUnrecognizedTransportError("499 status code: Monthly usage limit reached")).toBe(false);
+  });
+
   it("recognizes a request refused for its size however the gateway worded it", () => {
     expect(isRequestTooLargeError("413 Request Entity Too Large")).toBe(true);
     expect(isRequestTooLargeError("Request body too large")).toBe(true);

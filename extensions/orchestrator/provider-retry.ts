@@ -110,7 +110,7 @@ export function isRequestTooLargeError(message?: string): boolean {
 // out of room or out of connection, and nothing here can make the next attempt
 // land.
 function isSpentQuota(message: string): boolean {
-  return /GoUsageLimitError|FreeUsageLimitError|usage limit|available balance|insufficient_quota|out of budget|quota exceeded|billing/i.test(message);
+  return /GoUsageLimitError|FreeUsageLimitError|usage[\s_-]limit|available balance|insufficient_quota|out of budget|quota exceeded|billing/i.test(message);
 }
 
 const PATCHED = Symbol.for("pi-pi:retry-predicate-patched");
