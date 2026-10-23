@@ -450,6 +450,23 @@ describe("ask_user and confirm under bb", () => {
     // pi takes it into the run as a custom message.
     asking.questions.messageStarted({ role: "custom", ...asking.sent[0]!.message });
     expect(asking.questions.blockReason("bash")).toBeUndefined();
+    asking.questions.settled(busyCtx);
+    expect(asking.sent).toHaveLength(1);
+  });
+
+  it("keeps a steered answer the run never took in, when the user stops that run", async () => {
+    const { forms } = plugin(() => ({ state: "submitted", value: { kind: "confirm", decision: "no" } }), { kinds: ["ask", "confirm"] });
+    const { ctx, asking } = tools(forms);
+    const busyCtx = { ...ctx, isIdle: () => false };
+    await asking.registered.get("confirm").execute("id", { question: "Drop it?" }, undefined, undefined, busyCtx);
+    await asking.questions.turnEnded(busyCtx, EXPLAINED);
+    asking.questions.settled(busyCtx);
+    asking.questions.runStarted();
+    await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
+    expect(asking.sent[0]!.options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    asking.questions.settled(busyCtx);
+    expect(asking.sent[1]).toEqual({ message: asking.sent[0]!.message, options: { triggerTurn: false } });
+    expect(asking.questions.blockReason("bash")).toBeUndefined();
   });
 
   it("after the run, lets a reply typed in the chat through to the agent and takes the form down", async () => {

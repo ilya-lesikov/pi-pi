@@ -58,7 +58,7 @@ export class PendingQuestions {
   private pending: { question: Question; ready: boolean; userQueued: boolean } | null = null;
   private showing: { controller: AbortController; afterRun: boolean } | null = null;
   /** An answer steered into a run that goes on with the user's own message first, until the model has it. */
-  private unseen: { question: Question; text: string } | null = null;
+  private unseen: { question: Question; message: AnswerMessage } | null = null;
   /** An answer sent to start a run of its own, until that run starts. */
   private starting: { id: string; timer: ReturnType<typeof setTimeout> } | null = null;
   private running = false;
@@ -87,7 +87,7 @@ export class PendingQuestions {
 
   /** Why a tool call is refused while a question waits; undefined when none does. */
   blockReason(toolName: string): string | undefined {
-    if (this.unseen) return `Not run: the user has answered your question ("${this.unseen.question.title}"), and the answer reaches you after their other message. Their answer: ${this.unseen.text}`;
+    if (this.unseen) return `Not run: the user has answered your question ("${this.unseen.question.title}"), and the answer reaches you after their other message. Their answer: ${this.unseen.message.content}`;
     const question = this.pending?.question;
     if (!question) return undefined;
     if (toolName === "ask_user" || toolName === "confirm") {
@@ -142,8 +142,14 @@ export class PendingQuestions {
   /** The run settled: a question left for this moment opens now. */
   settled(ctx: any): void {
     this.running = false;
-    // A run that ended without taking its steered answer in (stopped) has dropped it.
+    // A run that ended without taking its steered answer in was stopped, and pi dropped it with its queue: it is kept for the next run.
+    const dropped = this.unseen;
     this.unseen = null;
+    if (dropped) {
+      try {
+        this.host.send(dropped.message, { triggerTurn: false });
+      } catch {}
+    }
     const pending = this.pending;
     if (!pending?.ready) return;
     this.pending = null;
@@ -278,7 +284,7 @@ export class PendingQuestions {
    * message a request, so tools wait until the answer is in.
    */
   private steer(question: Question, message: AnswerMessage): void {
-    this.unseen = { question, text: message.content };
+    this.unseen = { question, message };
     this.host.send(message, { deliverAs: "steer", triggerTurn: true });
   }
 
