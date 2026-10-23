@@ -33,27 +33,35 @@ const SYSTEM_PROMPT = [
 // a failed check is not kept, so asking again tries again.
 const cache = new Map<string, OverlapCheck>();
 
-/** Skills that can still compete: on, not linked to a pi-pi skill, not set to keep both. */
+/**
+ * What can still compete. Group A is each of pi-pi's skills as the agent gets
+ * it, a replacement included, under pi-pi's name so a finding can be linked;
+ * group B is the user's skills that are on, linked to nothing, and not set to
+ * keep both.
+ */
 function candidates(set: SkillSet): { bundled: string[]; user: string[] } {
   const bundled: string[] = [];
   const user: string[] = [];
   for (const skill of set.found.values()) {
-    const entry = set.entries.get(skill.name)?.entry;
-    if (entry?.enabled === false) continue;
+    const resolved = set.byName.get(skill.name);
     if (skill.layer === "bundled") {
-      if (set.byName.get(skill.name)?.base === skill) bundled.push(skill.name);
+      if (resolved) bundled.push(skill.name);
       continue;
     }
-    if (entry?.standalone || set.byName.get(skill.name)?.base !== skill || set.byName.get(skill.name)?.replaces) continue;
+    if (!resolved || resolved.base !== skill || resolved.replaces || set.entries.get(skill.name)?.entry.standalone) continue;
     user.push(skill.name);
   }
   return { bundled: bundled.sort(), user: user.sort() };
 }
 
+function description(set: SkillSet, name: string): string {
+  return set.byName.get(name)?.description ?? "";
+}
+
 function cacheKey(ctx: any, set: SkillSet, bundled: string[], user: string[]): string {
   const hash = createHash("sha256");
   hash.update(`${ctx?.model?.provider}/${ctx?.model?.id}\n`);
-  for (const name of [...bundled, "|", ...user]) hash.update(`${name}\u0000${set.found.get(name)?.description ?? ""}\n`);
+  for (const name of [...bundled, "|", ...user]) hash.update(`${name}\u0000${description(set, name)}\n`);
   return hash.digest("hex");
 }
 
@@ -76,7 +84,7 @@ export async function checkSkillOverlaps(ctx: any, set: SkillSet, options: { fre
   const unchecked = allUser.slice(MAX_SKILLS);
   const key = cacheKey(ctx, set, bundled, allUser);
   if (!options.fresh && cache.has(key)) return cache.get(key)!;
-  const describe = (name: string) => JSON.stringify((set.found.get(name)?.description ?? "").slice(0, DESCRIPTION_CHARS));
+  const describe = (name: string) => JSON.stringify(description(set, name).slice(0, DESCRIPTION_CHARS));
   const prompt = [
     "Group A:",
     ...bundled.map((name, i) => `A${i}: ${JSON.stringify(name)} — ${describe(name)}`),
@@ -119,7 +127,8 @@ function parseOverlaps(answer: string, bundled: string[], user: string[]): Skill
     const b = id(item?.b, "B", user);
     if (!a || !b || seen.has(`${a}|${b}`)) continue;
     seen.add(`${a}|${b}`);
-    const reason = typeof item.reason === "string" ? item.reason.replace(/\s+/g, " ").trim().slice(0, REASON_CHARS) : "";
+    // Shown in the menu as it came: no control characters, one line.
+    const reason = typeof item.reason === "string" ? item.reason.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, REASON_CHARS) : "";
     overlaps.push({ bundled: a, user: b, reason });
   }
   return overlaps;

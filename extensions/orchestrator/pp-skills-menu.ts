@@ -19,7 +19,7 @@ export interface SkillsMenuKit {
   notify(ctx: any, message: string, level: "info" | "warning"): void;
 }
 
-const BACK = "← Back";
+const BACK = "Back";
 const ATTENTION = "⚠ ";
 
 const entryPath = (name: string) => ["skills", "entries", name];
@@ -35,15 +35,23 @@ function layerEntry(kit: SkillsMenuKit, scope: Scope, name: string): SkillEntry 
  * removed; in the project, where a global entry would show through, it is
  * cancelled with null instead.
  */
-async function saveEntry(kit: SkillsMenuKit, ctx: any, name: string, next: SkillEntry): Promise<void> {
+async function saveEntry(kit: SkillsMenuKit, orchestrator: Orchestrator, ctx: any, name: string, next: SkillEntry): Promise<void> {
   const scope = await kit.pickScope(ctx);
   if (!scope) return;
   const empty = Object.keys(next).length === 0;
   if (!empty) kit.write(scope, entryPath(name), next);
   else if (scope === "project" && layerEntry(kit, "global", name)) kit.write(scope, entryPath(name), null);
   else kit.clear(scope, entryPath(name));
+  if (scope === "project" && !(orchestrator.lastCtx?.isProjectTrusted?.() ?? true)) {
+    kit.notify(ctx, `Saved in this project, but pi does not trust it, so its skill settings do not apply until it does.`, "warning");
+  }
   if (scope === "global" && layerEntry(kit, "project", name) !== undefined) {
     kit.notify(ctx, `Saved globally, but this project has its own setting for ${name}, which still applies here.`, "warning");
+  }
+  const target = next.replaces;
+  if (target) {
+    const conflict = currentSkillSet(orchestrator).issues.find((issue) => issue.kind === "replacement-conflict" && issue.skill === target);
+    if (conflict) kit.notify(ctx, conflict.message, "warning");
   }
 }
 
@@ -67,10 +75,10 @@ function skillTags(set: SkillSet, skill: FoundSkill): string[] {
     if (resolved?.replaces === skill.name) tags.push(`replaced by ${resolved.base.name}`);
     const extensions = resolved?.extensions.length ?? 0;
     if (extensions > 0) tags.push(`+${extensions} extension${extensions === 1 ? "" : "s"}`);
-  } else if (resolved && resolved.base !== skill) {
-    tags.push(`extends ${resolved.replaces ?? resolved.base.name}`);
-  } else if (resolved?.replaces) {
-    tags.push(`replaces ${resolved.replaces}`);
+  } else if (entry?.extends || entry?.replaces) {
+    // As set, even where it does not apply now: the skill is off, or lost to another replacement.
+    const applies = entry.extends ? resolved?.extensions.includes(skill) === true : resolved?.base === skill && resolved.replaces === entry.replaces;
+    tags.push(`${entry.extends ? `extends ${entry.extends}` : `replaces ${entry.replaces}`}${applies || entry.enabled === false ? "" : " (not applied)"}`);
   }
   if (entry?.standalone) tags.push("keep both");
   if (skill.hidden) tags.push("by name only");
@@ -81,6 +89,9 @@ function attentionFor(set: SkillSet, overlaps: SkillOverlap[]): Map<string, stri
   const attention = new Map<string, string>();
   for (const issue of set.issues) {
     if (issue.skill && issue.kind !== "shadowed" && issue.kind !== "reserved-name") attention.set(issue.skill, issue.message);
+    if (issue.kind === "replacement-conflict") {
+      for (const [name, { entry }] of set.entries) if (entry.replaces === issue.skill) attention.set(name, issue.message);
+    }
   }
   for (const overlap of overlaps) attention.set(overlap.user, `Overlaps ${overlap.bundled}: ${overlap.reason || "both apply to the same step"}. Extend, replace or keep both.`);
   return attention;
@@ -114,7 +125,8 @@ export async function showSkillsMenu(kit: SkillsMenuKit, orchestrator: Orchestra
     ]);
     if (!choice || choice === BACK) return;
     if (choice.startsWith("Search")) {
-      filter = (await kit.askText(ctx, "Filter skills by name or description (empty to clear):"))?.trim() ?? "";
+      const typed = await kit.askText(ctx, "Filter skills by name or description (empty to clear):");
+      if (typed !== undefined) filter = typed.trim();
       continue;
     }
     if (choice === "Check overlaps…") {
@@ -126,10 +138,7 @@ export async function showSkillsMenu(kit: SkillsMenuKit, orchestrator: Orchestra
       continue;
     }
     const skill = rows.get(choice);
-    if (!skill) continue;
-    const overlap = overlaps.find((candidate) => candidate.user === skill.name);
-    if (overlap) await showOverlap(kit, orchestrator, ctx, overlap);
-    else await showSkill(kit, orchestrator, ctx, skill.name);
+    if (skill) await showSkill(kit, orchestrator, ctx, skill.name);
   }
 }
 
@@ -146,7 +155,11 @@ async function showSkill(kit: SkillsMenuKit, orchestrator: Orchestrator, ctx: an
     if (!skill) return;
     const entry = currentEntry(set, name);
     const resolved = set.byName.get(name);
+    const check = cachedOverlaps(ctx, set);
+    const overlaps = check?.status === "checked" ? check.overlaps.filter((overlap) => overlap.user === name || overlap.bundled === name) : [];
+    const trusted = orchestrator.lastCtx?.isProjectTrusted?.() ?? true;
     const options: Option[] = [
+      ...overlaps.map((overlap) => ({ title: `${ATTENTION}Overlaps: ${overlap.user} ↔ ${overlap.bundled}`, description: `${overlap.reason || "Both apply to the same step"} Extend, replace or keep both.` })),
       { title: `Enabled: ${entry.enabled === false ? "OFF" : "ON"}`, description: entry.enabled === false ? "Turn it back on" : "Turn it off: the agent no longer sees or loads it" },
     ];
     const bundled = skill.layer === "bundled";
@@ -173,44 +186,58 @@ async function showSkill(kit: SkillsMenuKit, orchestrator: Orchestrator, ctx: an
     options.push({ title: "View what the agent gets", description: resolved ? describeSkill(resolved) : "Not loadable while it is turned off" });
     for (const scope of ["global", "project"] as const) {
       const own = layerEntry(kit, scope, name);
-      if (own !== undefined) options.push({ title: `Reset ${scope} setting`, description: JSON.stringify(own) });
+      if (own === undefined) continue;
+      const shown = own === null ? "cancels the global setting here" : JSON.stringify(own);
+      options.push({ title: `Reset ${scope} setting`, description: scope === "project" && !trusted ? `${shown} (not applied: pi does not trust this project)` : shown });
     }
     options.push({ title: BACK, description: "Return to the skills list" });
     const choice = await kit.select(ctx, `${name} [${skill.layer}] · ${skill.filePath}`, options);
     if (!choice || choice === BACK) return;
-    if (choice.startsWith("Enabled:")) await saveEntry(kit, ctx, name, entry.enabled === false ? without(entry, "enabled") : { ...entry, enabled: false });
+    const overlap = overlaps.find((candidate) => choice === `${ATTENTION}Overlaps: ${candidate.user} ↔ ${candidate.bundled}`);
+    if (overlap) await showOverlap(kit, orchestrator, ctx, overlap);
+    else if (choice.startsWith("Enabled:")) await saveEntry(kit, orchestrator, ctx, name, entry.enabled === false ? without(entry, "enabled") : { ...entry, enabled: false });
     else if (choice === "Extend with…" || choice === "Replace with…") {
-      const picked = await pickSkill(kit, ctx, `${choice.replace("…", "")} ${name}:`, users);
-      if (picked) await saveEntry(kit, ctx, picked, { ...without(currentEntry(set, picked), "extends", "replaces"), [choice === "Extend with…" ? "extends" : "replaces"]: name });
+      const picked = await pickSkill(kit, ctx, set, `${choice.replace("…", "")} ${name}:`, users);
+      if (picked) await saveEntry(kit, orchestrator, ctx, picked, { ...without(currentEntry(set, picked), "extends", "replaces", "audience"), [choice === "Extend with…" ? "extends" : "replaces"]: name });
     } else if (choice.startsWith("Remove extension: ") || choice.startsWith("Remove replacement: ")) {
       const linked = choice.slice(choice.indexOf(": ") + 2);
-      await saveEntry(kit, ctx, linked, without(currentEntry(set, linked), "extends", "replaces"));
-    } else if (choice === "Stand alone") await saveEntry(kit, ctx, name, without(entry, "extends", "replaces"));
+      await saveEntry(kit, orchestrator, ctx, linked, without(currentEntry(set, linked), "extends", "replaces"));
+    } else if (choice === "Stand alone") await saveEntry(kit, orchestrator, ctx, name, without(entry, "extends", "replaces"));
     else if (choice === "Extend a pi-pi skill…" || choice === "Replace a pi-pi skill…") {
       const targets = [...set.found.values()].filter((candidate) => candidate.layer === "bundled");
-      const picked = await pickSkill(kit, ctx, `${choice.startsWith("Extend") ? "Extend" : "Replace"} which of pi-pi's skills with ${name}?`, targets);
-      if (picked) await saveEntry(kit, ctx, name, { ...without(entry, "extends", "replaces", "audience"), [choice.startsWith("Extend") ? "extends" : "replaces"]: picked });
-    } else if (choice.startsWith("Keep both:")) await saveEntry(kit, ctx, name, entry.standalone ? without(entry, "standalone") : { ...entry, standalone: true });
+      const picked = await pickSkill(kit, ctx, set, `${choice.startsWith("Extend") ? "Extend" : "Replace"} which of pi-pi's skills with ${name}?`, targets);
+      if (picked) await saveEntry(kit, orchestrator, ctx, name, { ...without(entry, "extends", "replaces", "audience"), [choice.startsWith("Extend") ? "extends" : "replaces"]: picked });
+    } else if (choice.startsWith("Keep both:")) await saveEntry(kit, orchestrator, ctx, name, entry.standalone ? without(entry, "standalone") : { ...entry, standalone: true });
     else if (choice.startsWith("Subagents:")) {
       const shared = (entry.audience ?? skill.audience) === "any";
       const next: SkillEntry = shared ? { ...entry, audience: "main" } : { ...entry, audience: "any" };
       if (next.audience === skill.audience) delete next.audience;
-      await saveEntry(kit, ctx, name, next);
+      await saveEntry(kit, orchestrator, ctx, name, next);
     } else if (choice === "View what the agent gets") {
       if (resolved) await kit.report(ctx, `pi-pi · skill ${resolved.name}`, loadSkill(set, resolved.name).document);
     } else if (choice.startsWith("Reset ")) {
-      kit.clear(choice.includes("global") ? "global" : "project", entryPath(name));
+      const scope = choice.includes("global") ? "global" : "project";
+      const sure = await kit.select(ctx, "Confirm reset?", [
+        { title: "Yes, reset", description: `Remove ${name}'s ${scope} setting` },
+        { title: BACK, description: "Cancel" },
+      ]);
+      if (sure === "Yes, reset") kit.clear(scope, entryPath(name));
     }
   }
 }
 
-async function pickSkill(kit: SkillsMenuKit, ctx: any, question: string, skills: FoundSkill[]): Promise<string | undefined> {
+async function pickSkill(kit: SkillsMenuKit, ctx: any, set: SkillSet, question: string, skills: FoundSkill[]): Promise<string | undefined> {
   if (skills.length === 0) {
     await kit.report(ctx, "pi-pi · skills", "There is no skill to pick: install one under a skill folder (see Sources…).");
     return undefined;
   }
+  const effect = (skill: FoundSkill) => {
+    const tags = skillTags(set, skill);
+    if (skill.layer === "bundled") tags.push(skill.audience === "any" ? "goes to subagents" : "main agent only");
+    return tags.length ? `${tags.join(" · ")} — ` : "";
+  };
   const choice = await kit.select(ctx, question, [
-    ...skills.map((skill) => ({ title: `${skill.name} [${skill.layer}]`, description: skill.description })),
+    ...skills.map((skill) => ({ title: `${skill.name} [${skill.layer}]`, description: `${effect(skill)}${skill.description}` })),
     { title: BACK, description: "Pick nothing" },
   ]);
   if (!choice || choice === BACK) return undefined;
@@ -223,12 +250,13 @@ async function showOverlaps(kit: SkillsMenuKit, orchestrator: Orchestrator, ctx:
     await kit.report(ctx, "pi-pi · skill overlaps", `Skill overlap check skipped: ${check.reason}.`);
     return;
   }
+  const unchecked = check.unchecked.length ? ` Not checked, past the limit: ${check.unchecked.join(", ")}.` : "";
   if (check.overlaps.length === 0) {
-    await kit.report(ctx, "pi-pi · skill overlaps", `None of your skills competes with pi-pi's.${check.unchecked.length ? ` Not checked, past the limit: ${check.unchecked.join(", ")}.` : ""}`);
+    await kit.report(ctx, "pi-pi · skill overlaps", `None of your skills competes with pi-pi's.${unchecked}`);
     return;
   }
   for (;;) {
-    const choice = await kit.select(ctx, "Skills that compete with pi-pi's", [
+    const choice = await kit.select(ctx, `Skills that compete with pi-pi's.${unchecked}`, [
       ...check.overlaps.map((overlap) => ({ title: `${overlap.user} ↔ ${overlap.bundled}`, description: overlap.reason || "Both apply to the same step" })),
       { title: BACK, description: "Return to the skills list" },
     ]);
@@ -250,9 +278,9 @@ async function showOverlap(kit: SkillsMenuKit, orchestrator: Orchestrator, ctx: 
   if (!choice || choice === BACK) return;
   const set = currentSkillSet(orchestrator);
   const entry = without(currentEntry(set, user), "extends", "replaces", "audience");
-  if (choice.startsWith("Extend ")) await saveEntry(kit, ctx, user, { ...entry, extends: bundled });
-  else if (choice.startsWith("Replace ")) await saveEntry(kit, ctx, user, { ...entry, replaces: bundled });
-  else if (choice === "Keep both") await saveEntry(kit, ctx, user, { ...currentEntry(set, user), standalone: true });
+  if (choice.startsWith("Extend ")) await saveEntry(kit, orchestrator, ctx, user, { ...entry, extends: bundled });
+  else if (choice.startsWith("Replace ")) await saveEntry(kit, orchestrator, ctx, user, { ...entry, replaces: bundled });
+  else if (choice === "Keep both") await saveEntry(kit, orchestrator, ctx, user, { ...currentEntry(set, user), standalone: true });
   else if (choice === "View both") {
     const text = (name: string) => {
       try {

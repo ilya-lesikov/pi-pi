@@ -133,8 +133,8 @@ describe("/pp session control panel", () => {
     select("No");
     select("Set for project");
     select("Back");
-    select("← Back");
-    select("← Back");
+    select("Back");
+    select("Back");
     select("Back");
     select("Close");
     const orchestrator = makeOrchestrator(cwd);
@@ -156,8 +156,8 @@ describe("/pp session control panel", () => {
     select("Yes (default)");
     select("Set for project");
     select("Back");
-    select("← Back");
-    select("← Back");
+    select("Back");
+    select("Back");
     select("Back");
     select("Close");
     const orchestrator = makeOrchestrator(cwd);

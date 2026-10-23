@@ -132,6 +132,39 @@ describe("skills", () => {
     expect(set.byName.get("d")).toMatchObject({ layer: "project", description: "nearer" });
   });
 
+  it("reads only <dir>/SKILL.md in .agents folders, and keeps ~/.agents/skills global when working in the home directory", () => {
+    delete process.env.PI_SKILLS_DIR;
+    const home = join(root, "home");
+    process.env.HOME = home;
+    process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
+    writeSkill(join(home, ".agents", "skills"), "mine", "mine");
+    writeFileSync(join(home, ".agents", "skills", "README.md"), "---\nname: readme\ndescription: not a skill here\n---\n");
+    cwd = home;
+    const set = skills({ trusted: false });
+    expect(set.byName.get("mine")?.layer).toBe("global");
+    expect(set.byName.has("readme")).toBe(false);
+    expect(set.issues.some((issue) => issue.kind === "untrusted")).toBe(false);
+  });
+
+  it("stops walking a folder that links to a huge tree, and says so", () => {
+    const big = join(root, "big");
+    for (let i = 0; i < 2100; i++) mkdirSync(join(big, `d${i}`), { recursive: true });
+    symlinkSync(big, join(global, "big"));
+    writeSkill(global, "after", "after");
+    const set = skills();
+    expect(set.issues).toContainEqual(expect.objectContaining({ kind: "limit" }));
+  });
+
+  it("says why a SKILL.md was ignored", () => {
+    writeFileSync(join(global, "SKILL.md.bak"), "");
+    mkdirSync(join(global, "Bad_Name"));
+    writeFileSync(join(global, "Bad_Name", "SKILL.md"), "---\ndescription: d\n---\n");
+    mkdirSync(join(global, "empty"));
+    writeFileSync(join(global, "empty", "SKILL.md"), "---\nname: empty\n---\n");
+    const messages = skills().issues.filter((issue) => issue.kind === "invalid-skill").map((issue) => issue.message);
+    expect(messages).toEqual(expect.arrayContaining([expect.stringContaining('"Bad_Name" is not a valid skill name'), expect.stringContaining("it has no description")]));
+  });
+
   it("stops at the working directory outside a repository", () => {
     writeSkill(join(root, ".agents", "skills"), "outside", "above the project, no repository");
     writeSkill(join(cwd, ".agents", "skills"), "inside", "in the project");
@@ -251,6 +284,30 @@ describe("skills", () => {
     const back = skills({ global: { "stand-in": { replaces: "pp-git-work", enabled: false } } });
     expect(back.byName.get("pp-git-work")?.base.name).toBe("pp-git-work");
     expect(back.byName.has("stand-in")).toBe(false);
+    // Off means off: a replacement does not bring a turned-off skill back.
+    const offReplaced = skills({ global: { "pp-git-work": { enabled: false }, "stand-in": { replaces: "pp-git-work" } } });
+    expect(offReplaced.byName.has("pp-git-work")).toBe(false);
+    expect(offReplaced.byName.has("stand-in")).toBe(false);
+    expect(offReplaced.issues).toContainEqual(expect.objectContaining({ kind: "disabled-target", skill: "stand-in" }));
+  });
+
+  it("does not let a link into pi-pi's own folder take a skill away", () => {
+    symlinkSync(join(bundledSkillsDir(), "pp-review"), join(global, "pp-review"));
+    symlinkSync(bundledSkillsDir(), join(projectSkills(), "all"));
+    const set = skills();
+    expect(set.byName.get("pp-review")?.layer).toBe("bundled");
+    expect(catalogNames(set).filter((name) => name.startsWith("pp-"))).toHaveLength(8);
+    // Nor a whole global folder that is pi-pi's.
+    process.env.PI_SKILLS_DIR = bundledSkillsDir();
+    expect(catalogNames(skills()).filter((name) => name.startsWith("pp-"))).toHaveLength(8);
+  });
+
+  it("keeps a hidden replacement out of the catalog, still standing in for pi-pi's", () => {
+    writeSkill(global, "quiet-git", "quiet git", "Quiet git.", "disable-model-invocation: true\n");
+    const set = skills({ global: { "quiet-git": { replaces: "pp-git-work" } } });
+    expect(catalogNames(set)).not.toContain("quiet-git");
+    expect(catalogNames(set)).not.toContain("pp-git-work");
+    expect(loadSkill(set, "pp-git-work").document).toContain("Quiet git.");
   });
 
   it("reports settings it cannot apply, and applies none of them", () => {
@@ -264,6 +321,9 @@ describe("skills", () => {
     } });
     expect(set.issues.filter((issue) => issue.kind === "invalid-entry").map((issue) => issue.skill).sort()).toEqual(["both", "chain", "pp-review"]);
     expect(catalogNames(set)).toEqual(expect.arrayContaining(["both", "chain", "pp-review"]));
+    // With pi-pi's skills off the link is not wrong, just unused.
+    const off = skills({ toggles: { loadBundled: false, loadGlobal: true, loadProject: true }, global: { other: { extends: "pp-review" } } });
+    expect(off.issues).toContainEqual(expect.objectContaining({ kind: "disabled-target", skill: "other", message: expect.stringContaining("pi-pi's skills are turned off") }));
   });
 
   it("shares a linked skill with subagents as pi-pi's skill is, and an unlinked one as set", () => {
@@ -287,6 +347,7 @@ describe("skills", () => {
     writeSkill(global, "review", "my own review");
     expect(skills().issues).toContainEqual(expect.objectContaining({ kind: "legacy-name", skill: "review" }));
     expect(skills({ global: { review: { standalone: true } } }).issues.some((issue) => issue.kind === "legacy-name")).toBe(false);
+    expect(skills({ global: { review: { extends: "pp-review" } }, project: { review: null } }).issues.some((issue) => issue.kind === "legacy-name")).toBe(false);
   });
 
   it("keeps a skill marked disable-model-invocation out of the catalog, loadable by name and as an extension", () => {

@@ -370,7 +370,7 @@ describe("/pp › Settings › other screens", () => {
     it("lists every skill, and extends one of pi-pi's with the user's from the user's skill", async () => {
       script(
         "Skills", /^deep-review \[global\]$/, "Extend a pi-pi skill…", /^pp-review \[bundled\]$/, "Set for project",
-        "View what the agent gets", "← Back", "← Back", "Close",
+        "View what the agent gets", "Back", "Back", "Close",
       );
       await run();
       expect(titlesAt(1)).toEqual(expect.arrayContaining(["pp-code-rules [bundled]", "deep-review [global]", "Search…", "Check overlaps…", "Sources…"]));
@@ -382,7 +382,7 @@ describe("/pp › Settings › other screens", () => {
 
     it("cancels a global link for this project only, with null", async () => {
       writeFileSync(GLOBAL_CONFIG_PATH, JSON.stringify({ skills: { entries: { "deep-review": { extends: "pp-review" } } } }));
-      script("Skills", /^deep-review/, "Stand alone", "Set for project", "← Back", "← Back", "Close");
+      script("Skills", /^deep-review/, "Stand alone", "Set for project", "Back", "Back", "Close");
       await run();
       expect(project().skills.entries).toEqual({ "deep-review": null });
       expect(global().skills.entries).toEqual({ "deep-review": { extends: "pp-review" } });
@@ -391,7 +391,7 @@ describe("/pp › Settings › other screens", () => {
     it("replaces one of pi-pi's from its own screen, and filters the list", async () => {
       script(
         "Skills", "Search…", { freeform: "review" }, /^pp-review \[bundled\]$/, "Replace with…", /^deep-review/, "Set globally",
-        "← Back", "← Back", "Close",
+        "Back", "Back", "Close",
       );
       await run();
       expect(global().skills.entries).toEqual({ "deep-review": { replaces: "pp-review" } });
@@ -403,7 +403,7 @@ describe("/pp › Settings › other screens", () => {
       ctx = { ...ctx, model: { provider: "p", id: "m" }, modelRegistry: { complete } };
       script(
         "Skills", "Check overlaps…", "deep-review ↔ pp-review", "Extend pp-review with deep-review", "Set globally",
-        "← Back", /^⚠ deep-review|^deep-review/, "← Back", "← Back", "Close",
+        "Back", /^⚠ deep-review|^deep-review/, "Back", "Back", "Close",
       );
       await run();
       expect(global().skills.entries).toEqual({ "deep-review": { extends: "pp-review" } });
@@ -412,8 +412,31 @@ describe("/pp › Settings › other screens", () => {
       expect(context.messages[0].content[0].text).toContain('B0: "deep-review" — "Review deeply"');
     });
 
+    it("opens a flagged skill's own screen, with its overlap to settle there, and confirms a reset", async () => {
+      writeFileSync(GLOBAL_CONFIG_PATH, JSON.stringify({ skills: { entries: { "deep-review": { enabled: true } } } }));
+      const complete = vi.fn(async () => ({ content: [{ type: "text", text: '{"overlaps":[{"a":"A6","b":"B0","reason":"Both review a diff."}]}' }] }));
+      ctx = { ...ctx, model: { provider: "p", id: "m2" }, modelRegistry: { complete } };
+      script(
+        "Skills", "Check overlaps…", "Back",
+        /^⚠ deep-review/, "⚠ Overlaps: deep-review ↔ pp-review", "Keep both", "Set for project",
+        "Reset global setting", "Back", "Reset global setting", "Yes, reset",
+        "Back", "Back", "Close",
+      );
+      await run();
+      expect(project().skills.entries).toEqual({ "deep-review": { enabled: true, standalone: true } });
+      expect(global().skills?.entries?.["deep-review"]).toBeUndefined();
+    });
+
+    it("warns that a project setting does not apply while pi does not trust the project", async () => {
+      ctx = { ...ctx, isProjectTrusted: () => false };
+      script("Skills", /^deep-review/, "Keep both: OFF", "Set for project", "Back", "Back", "Close");
+      await run();
+      expect(project().skills.entries).toEqual({ "deep-review": { standalone: true } });
+      expect(notify.mock.calls.map((call) => String(call[0])).join("\n")).toContain("pi does not trust it");
+    });
+
     it("says the overlap check was skipped when there is no model, rather than that there are none", async () => {
-      script("Skills", "Check overlaps…", "← Back", "Close");
+      script("Skills", "Check overlaps…", "Back", "Close");
       await run();
       expect(notify.mock.calls.map((call) => String(call[0])).join("\n")).toContain("Skill overlap check skipped: no model selected");
     });

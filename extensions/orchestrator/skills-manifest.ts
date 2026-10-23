@@ -64,7 +64,8 @@ export type SkillIssueKind =
   | "legacy-name"
   | "untrusted"
   | "limit"
-  | "unreadable";
+  | "unreadable"
+  | "invalid-skill";
 
 export interface SkillIssue {
   kind: SkillIssueKind;
@@ -118,6 +119,8 @@ export const LEGACY_SKILL_NAMES: Readonly<Record<string, string>> = {
 };
 const MAX_DEPTH = 4;
 const MAX_SKILLS_PER_FOLDER = 500;
+// A link to a big tree ($HOME, /) would otherwise be walked on every prompt.
+const MAX_DIRECTORIES_PER_FOLDER = 2000;
 const MAX_FILE_BYTES = 256 * 1024;
 
 export const EXTENSION_PREAMBLE = "Added by the user to the skill above. Where these skill sections disagree, this one wins over the ones before it. It does not override higher-priority instructions or tool/role limits.";
@@ -132,6 +135,12 @@ function expandHome(path: string): string {
   return path;
 }
 
+// pi reads Markdown files directly in a folder as skills only in its own
+// folders; in an .agents folder only <dir>/SKILL.md counts.
+function readsRootFiles(folder: string): boolean {
+  return basename(dirname(folder)) !== ".agents";
+}
+
 /** The skill folders of a layer, highest precedence first. */
 export function skillFolders(layer: SkillLayer, cwd: string): string[] {
   if (layer === "bundled") return [bundledSkillsDir()];
@@ -142,7 +151,9 @@ export function skillFolders(layer: SkillLayer, cwd: string): string[] {
   }
   const folders = [join(cwd, ".pi", "skills")];
   for (const dir of ancestorsToRepoRoot(cwd)) folders.push(join(dir, ".agents", "skills"));
-  return folders;
+  // Working in the home directory, ~/.agents/skills is still the user's, not a project's.
+  const globals = new Set(skillFolders("global", cwd).map((folder) => realpath(folder) ?? folder));
+  return folders.filter((folder) => !globals.has(realpath(folder) ?? folder));
 }
 
 /** Where pi-pi looked before it read pi's folders: a skill there with an old name used to replace pi-pi's. */
@@ -182,10 +193,15 @@ function realpath(path: string): string | null {
 function skillFiles(folder: string, issues: SkillIssue[]): string[] {
   const files: string[] = [];
   const visited = new Set<string>();
+  const rootFiles = readsRootFiles(folder);
   let limited = false;
   const walk = (dir: string, depth: number) => {
     const real = realpath(dir);
     if (!real || visited.has(real)) return;
+    if (visited.size >= MAX_DIRECTORIES_PER_FOLDER) {
+      limited = true;
+      return;
+    }
     visited.add(real);
     let entries: string[];
     try {
@@ -213,28 +229,45 @@ function skillFiles(folder: string, issues: SkillIssue[]): string[] {
       if (stat.isDirectory()) {
         if (depth >= MAX_DEPTH) limited = true;
         else walk(path, depth + 1);
-      } else if (depth === 0 && stat.isFile() && entry.toLowerCase().endsWith(".md")) {
+      } else if (depth === 0 && rootFiles && stat.isFile() && entry.toLowerCase().endsWith(".md")) {
         files.push(path);
       }
     }
   };
   walk(folder, 0);
-  if (limited) issues.push({ kind: "limit", message: `Stopped searching ${folder} at ${MAX_SKILLS_PER_FOLDER} skills or ${MAX_DEPTH} folders deep.` });
+  if (limited) issues.push({ kind: "limit", message: `Stopped searching part of ${folder}: past ${MAX_SKILLS_PER_FOLDER} skills, ${MAX_DIRECTORIES_PER_FOLDER} folders, or ${MAX_DEPTH} folders deep.` });
   return files;
+}
+
+// Skills are listed for every prompt, load and spawn; a file is parsed again only once it changes.
+const metadataCache = new Map<string, { stamp: string; frontmatter: Record<string, unknown> }>();
+
+function readFrontmatter(filePath: string, stamp: string): Record<string, unknown> {
+  const cached = metadataCache.get(filePath);
+  if (cached?.stamp === stamp) return cached.frontmatter;
+  const frontmatter = parseFrontmatter(readFileSync(filePath, "utf8")).frontmatter as Record<string, unknown>;
+  metadataCache.set(filePath, { stamp, frontmatter });
+  return frontmatter;
 }
 
 function readSkill(filePath: string, layer: SkillLayer, folder: string, issues: SkillIssue[]): FoundSkill | null {
   try {
-    if (statSync(filePath).size > MAX_FILE_BYTES) {
+    const stat = statSync(filePath);
+    if (stat.size > MAX_FILE_BYTES) {
       issues.push({ kind: "limit", message: `Skipped ${filePath}: larger than ${MAX_FILE_BYTES / 1024} KB.` });
       return null;
     }
-    const parsed = parseFrontmatter(readFileSync(filePath, "utf8"));
-    const frontmatter = parsed.frontmatter as Record<string, unknown>;
+    const frontmatter = readFrontmatter(filePath, `${stat.mtimeMs}:${stat.size}:${stat.ino}`);
     const fallbackName = basename(filePath, ".md");
     const name = String(frontmatter.name ?? (fallbackName === "SKILL" ? basename(dirname(filePath)) : fallbackName));
     const description = String(frontmatter.description ?? "").trim();
-    if (!VALID_NAME.test(name) || !description) return null;
+    if (!VALID_NAME.test(name) || !description) {
+      // A SKILL.md is meant as a skill; a stray Markdown file is not, as pi has it.
+      if (basename(filePath) === "SKILL.md") {
+        issues.push({ kind: "invalid-skill", message: `Ignored ${filePath}: ${!description ? "it has no description" : `"${name}" is not a valid skill name (lowercase letters, digits and single hyphens)`}.` });
+      }
+      return null;
+    }
     const real = realpath(filePath) ?? filePath;
     return {
       name,
@@ -263,10 +296,16 @@ function discover(inputs: SkillInputs, issues: SkillIssue[]): Map<string, FoundS
   const enabled = (layer: SkillLayer) => !toggles
     || (layer === "bundled" ? toggles.loadBundled : layer === "global" ? toggles.loadGlobal : toggles.loadProject);
   const found = new Map<string, FoundSkill>();
-  const seenFiles = new Set<string>();
-  const seenFolders = new Set<string>();
+  let seenFiles = new Set<string>();
+  let seenFolders = new Set<string>();
   for (const layer of LAYERS) {
     if (!enabled(layer)) continue;
+    // pi-pi's own folder is read whole whatever the user's folders link to:
+    // a link into it is an impostor, ignored below, not a claim on its files.
+    if (layer === "bundled") {
+      seenFiles = new Set();
+      seenFolders = new Set();
+    }
     const folders = skillFolders(layer, inputs.cwd).filter((folder) => existsSync(folder));
     if (layer === "project" && !inputs.trusted) {
       if (folders.length > 0) issues.push({ kind: "untrusted", message: `pi does not trust this project, so its skills (${folders.join(", ")}) are not loaded.` });
@@ -280,13 +319,13 @@ function discover(inputs: SkillInputs, issues: SkillIssue[]): Map<string, FoundS
       for (const filePath of skillFiles(folder, issues)) {
         const real = realpath(filePath) ?? filePath;
         if (seenFiles.has(real)) continue;
-        seenFiles.add(real);
         const skill = readSkill(filePath, layer, folder, issues);
         if (!skill) continue;
         if (layer !== "bundled" && skill.name.startsWith(RESERVED_PREFIX)) {
           issues.push({ kind: "reserved-name", skill: skill.name, message: `Ignored ${filePath}: names starting with "${RESERVED_PREFIX}" belong to pi-pi's own skills.` });
           continue;
         }
+        seenFiles.add(real);
         const existing = found.get(skill.name);
         if (existing) existing.shadows.push({ layer, filePath });
         else found.set(skill.name, skill);
@@ -331,6 +370,8 @@ export function resolveSkills(inputs: SkillInputs): SkillSet {
   const issues: SkillIssue[] = [];
   const found = discover(inputs, issues);
   const entries = effectiveEntries(inputs, issues);
+  // Any setting for a skill, a cancelling null included, means the user has seen to it.
+  const configured = new Set([...Object.keys(inputs.entries.global ?? {}), ...(inputs.trusted ? Object.keys(inputs.entries.project ?? {}) : [])]);
   const enabled = (skill: FoundSkill) => entries.get(skill.name)?.entry.enabled !== false;
 
   const replacements = new Map<string, Array<{ skill: FoundSkill; scope: "global" | "project" }>>();
@@ -345,6 +386,11 @@ export function resolveSkills(inputs: SkillInputs): SkillSet {
     if (entry.extends !== undefined && entry.replaces !== undefined) { invalid("it both extends and replaces"); continue; }
     if (skill.layer === "bundled") { invalid("pi-pi's own skills cannot extend or replace another"); continue; }
     const targetSkill = found.get(target);
+    if (!targetSkill && target.startsWith(RESERVED_PREFIX) && inputs.toggles && !inputs.toggles.loadBundled) {
+      issues.push({ kind: "disabled-target", skill: name, message: `${name} links to ${target}, but pi-pi's skills are turned off, so it is not used.` });
+      linked.add(name);
+      continue;
+    }
     if (!targetSkill || targetSkill.layer !== "bundled") { invalid(`"${target}" is not one of pi-pi's skills`); continue; }
     if (!enabled(skill)) continue;
     linked.add(name);
@@ -372,9 +418,10 @@ export function resolveSkills(inputs: SkillInputs): SkillSet {
   for (const skill of found.values()) {
     if (skill.layer !== "bundled") continue;
     const replacement = replacementOf.get(skill.name);
-    if (!replacement && !enabled(skill)) {
-      for (const { skill: extension } of extensions.get(skill.name) ?? []) {
-        issues.push({ kind: "disabled-target", skill: extension.name, message: `${extension.name} extends ${skill.name}, which is turned off, so it is not used.` });
+    if (!enabled(skill)) {
+      const linkedHere = [...(extensions.get(skill.name) ?? []).map(({ skill: extension }) => [extension, "extends"] as const), ...(replacement ? [[replacement, "replaces"] as const] : [])];
+      for (const [user, how] of linkedHere) {
+        issues.push({ kind: "disabled-target", skill: user.name, message: `${user.name} ${how} ${skill.name}, which is turned off, so it is not used.` });
       }
       continue;
     }
@@ -390,7 +437,7 @@ export function resolveSkills(inputs: SkillInputs): SkillSet {
       ...(replacement ? { replaces: skill.name } : {}),
       base,
       extensions: ordered,
-      listed: replacement ? true : !skill.hidden,
+      listed: !base.hidden,
     };
     byName.set(skill.name, resolved);
     if (replacement) byName.set(replacement.name, resolved);
@@ -419,7 +466,7 @@ export function resolveSkills(inputs: SkillInputs): SkillSet {
   const legacyRoots = legacyFolders(inputs.cwd).map((folder) => realpath(folder)).filter((folder): folder is string => !!folder);
   for (const [legacy, current] of Object.entries(LEGACY_SKILL_NAMES)) {
     const skill = found.get(legacy);
-    if (!skill || entries.has(legacy)) continue;
+    if (!skill || configured.has(legacy)) continue;
     const folder = realpath(skill.folder);
     if (!folder || !legacyRoots.includes(folder)) continue;
     issues.push({ kind: "legacy-name", skill: legacy, message: `Your skill "${legacy}" (${skill.layer}) no longer replaces pi-pi's, which is now "${current}"; it is listed as a skill of its own. To keep replacing it, set that in /pp → Skills.` });

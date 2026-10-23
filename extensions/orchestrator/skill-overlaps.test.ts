@@ -79,6 +79,17 @@ describe("skill overlap check", () => {
     expect(cachedOverlaps(ctx, set())).toBeUndefined();
   });
 
+  it("compares the user's skills with a replacement standing in for pi-pi's", async () => {
+    skill("my-review", "My review flow");
+    skill("other-review", "Another review flow");
+    const { ctx, complete } = ctxAnswering('{"overlaps":[{"a":"A6","b":"B0"}]}');
+    const result = await checkSkillOverlaps(ctx, set({ "my-review": { replaces: "pp-review" } }));
+    const text: string = (complete.mock.calls[0]! as any[])[1].messages[0].content[0].text;
+    expect(text).toContain('A6: "pp-review" — "My review flow"');
+    expect(text).not.toContain('"my-review"');
+    expect(result).toMatchObject({ overlaps: [{ bundled: "pp-review", user: "other-review" }] });
+  });
+
   it("calls no model when there is nothing of the user's to compare", async () => {
     const { ctx, complete } = ctxAnswering();
     expect(await checkSkillOverlaps(ctx, set())).toEqual({ status: "checked", overlaps: [], unchecked: [] });
