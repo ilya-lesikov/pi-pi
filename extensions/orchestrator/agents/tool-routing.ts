@@ -230,7 +230,7 @@ function knownOtherVendor(driver: string, entry: RosterEntry): boolean {
 export function delegationBlock(
   driver: ModelDescription,
   pools: { advisors: RosterEntry[]; reviewers: RosterEntry[]; deepDebuggers: RosterEntry[] },
-  shareableSkills: readonly string[] = [],
+  codeRulesSkill?: string,
 ): string {
   const crossVendor = [...pools.advisors, ...pools.reviewers, ...pools.deepDebuggers].some((entry) => knownOtherVendor(driver.vendor, entry));
   const picking = crossVendor
@@ -306,7 +306,7 @@ export function delegationBlock(
     "  (wrap up), \"kill\" (now, even if stuck), \"tool\" (cancel only the call it is stuck in).",
     "  Workers have no turn or time limit: you decide when one is stuck or done. A worker reported",
     "  silent is stuck more often than slow: inspect it, then stop it.",
-    ...(shareableSkills.includes("code-rules") ? ['Pass skills: ["code-rules"] on every spawn that writes code.'] : []),
+    ...(codeRulesSkill ? [`Pass skills: ["${codeRulesSkill}"] on every spawn that writes code.`] : []),
     "</delegation>",
   ].join("\n");
 }

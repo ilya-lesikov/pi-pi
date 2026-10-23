@@ -1,5 +1,5 @@
 ---
-name: investigate
+name: pp-investigate
 description: Load BEFORE answering how something works, why it behaves a certain way, or how two things compare, when the answer depends on real code, docs or systems rather than general knowledge — "how does X work", "explain this repo", "what is this for", "analyze", "compare A and B", "make a table", "does X support Y", "read this thread and tell me", "как работает", "разберись", "сравни". Covers reading the actual source over recalling it, cited answers, fair comparisons, and leaving things unchanged. Not for a request to change code.
 ---
 

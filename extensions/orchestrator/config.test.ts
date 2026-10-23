@@ -110,10 +110,21 @@ describe("validateConfig", () => {
 
   it("defaults skills to discovery-on for all three layers and validates its shape", () => {
     const d = getDefaultConfig();
-    expect(d.skills).toEqual({ loadBundled: true, loadGlobal: true, loadProject: true });
+    expect(d.skills).toEqual({ loadBundled: true, loadGlobal: true, loadProject: true, entries: {} });
     expect(() => validateConfig({ skills: { loadBundled: false, loadGlobal: false, loadProject: true } })).not.toThrow();
     expect(() => validateConfig({ skills: { loadBundled: "yes" } as any })).toThrow("config.skills.loadBundled");
     expect(() => validateConfig({ skills: { loadProject: 1 } as any })).toThrow("config.skills.loadProject");
+  });
+
+  it("takes a skill's entry whole from the project, and lets null there cancel the global one", () => {
+    const merged = mergeConfigLayers(
+      { skills: { entries: { a: { extends: "pp-review", standalone: true }, b: { enabled: false }, c: { replaces: "pp-git-work" } } } },
+      { skills: { entries: { a: { replaces: "pp-git-work" }, b: null } } },
+    );
+    expect(merged.skills.entries).toEqual({ a: { replaces: "pp-git-work" }, c: { replaces: "pp-git-work" } });
+    expect(() => validateConfig({ skills: { entries: { a: { extends: 3 } } } } as any)).toThrow("config.skills.entries.a.extends");
+    expect(() => validateConfig({ skills: { entries: { a: { audience: "workers" } } } } as any)).toThrow("config.skills.entries.a.audience");
+    expect(() => validateConfig({ skills: { entries: { a: { replace: "pp-review" } } } } as any)).toThrow("config.skills.entries.a.replace is not a known setting");
   });
 
   it("round-trips the promptcap section through deep-merge", () => {

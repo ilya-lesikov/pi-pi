@@ -84,7 +84,7 @@ describe("/pp session control panel", () => {
     const { showPpMenu } = await import("./pp-menu.js");
     await showPpMenu(orchestrator, { model: null, sessionManager: {}, ui: {} });
     const options = askUser.mock.calls[0][1].options.map((option: any) => option.title);
-    expect(options).toEqual(["Status", "Workers", "Usage", "Settings", "Create support bundle…", "Diagnostics", "Close"]);
+    expect(options).toEqual(["Status", "Workers", "Usage", "Settings", "Skills", "Create support bundle…", "Diagnostics", "Close"]);
     expect(options).not.toContain("Task");
     expect(options).not.toContain("Next");
     const settings = askUser.mock.calls[1][1].options.map((option: any) => option.title);
@@ -128,11 +128,13 @@ describe("/pp session control panel", () => {
   it("persists a project-scoped skills toggle through the settings flow", async () => {
     select("Settings");
     select("Skills");
-    select("Load bundled skills: ON");
+    select("Sources…");
+    select("pi-pi's skills: ON");
     select("No");
     select("Set for project");
     select("Back");
-    select("Back");
+    select("← Back");
+    select("← Back");
     select("Back");
     select("Close");
     const orchestrator = makeOrchestrator(cwd);
@@ -149,11 +151,13 @@ describe("/pp session control panel", () => {
     writeFileSync(join(cwd, ".pp", "config.json"), JSON.stringify({ skills: { loadBundled: false } }), "utf-8");
     select("Settings");
     select("Skills");
-    select("Load bundled skills: OFF");
+    select("Sources…");
+    select("pi-pi's skills: OFF");
     select("Yes (default)");
     select("Set for project");
     select("Back");
-    select("Back");
+    select("← Back");
+    select("← Back");
     select("Back");
     select("Close");
     const orchestrator = makeOrchestrator(cwd);

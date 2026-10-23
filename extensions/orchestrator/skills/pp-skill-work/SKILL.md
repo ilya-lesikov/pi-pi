@@ -1,5 +1,5 @@
 ---
-name: skill-work
+name: pp-skill-work
 description: Load BEFORE finding, evaluating, adopting, adapting, merging, or writing an agent skill — whether the goal is choosing one that exists, deriving one from existing sources, or authoring from scratch. Not for using a skill already installed.
 ---
 
@@ -11,8 +11,9 @@ Finding and building are one workflow — what you learn reading candidates is t
 
 The host is pi-pi, and its loader decides what a skill can be:
 
-- Three layers — `<project>/.pi/skills`, `~/.pi/skills`, and the bundled set — resolved by name in that order, so a project skill silently shadows a global one of the same name. `PI_SKILLS_DIR` moves the global layer elsewhere; project and bundled skills stay in the catalog, so it isolates a candidate under test without emptying the field it competes against.
-- The loader reads `name`, `description` and `audience` from the frontmatter. Every other key is dropped without a word, so a skill's own switches do not survive the trip.
+- Three layers, resolved by name in this order: the project (`.pi/skills`, and `.agents/skills` in the working directory and its parents up to the repository root; only while pi trusts the project), global (pi's agent folder `skills`, `~/.agents/skills`, `~/.pi/skills`), and pi-pi's own `pp-` skills. A project skill shadows a global one of the same name. `PI_SKILLS_DIR` replaces the global folders; project and pi-pi skills stay in the catalog, so it isolates a candidate under test without emptying the field it competes against.
+- A user's skill never replaces one of pi-pi's by its name: the `pp-` prefix is reserved. It extends or replaces one only by a setting in `/pp` → Skills (`skills.entries` in the config). An extension's text is appended to pi-pi's skill under a marker saying it wins where they disagree; a replacement is loaded wherever pi-pi's skills name the one it replaces.
+- The loader reads `name`, `description`, `audience` and `disable-model-invocation` (kept out of the catalog, loadable by name) from the frontmatter. Every other key is dropped without a word, so a skill's own switches do not survive the trip.
 - No subagent can call `load_skill`. A skill reaches a subagent only when the main agent names it in the Agent call's `skills` parameter, which preloads the whole document into the subagent's prompt, and only if its frontmatter says `audience: any`. Without that key a skill is main-only, and a spawn naming it is refused.
 - Decide the audience first, because it decides what the skill may say. A main-only skill may address the main agent's full toolset: the subagent pools and their parallel fan-out, `cbm_*`, `lsp`, `vcc_recall`, `ask_user`. Use them when they make the skill better. An `audience: any` skill is read by workers that have none of that: no subagents, no `ask_user`, often no write access. It must hold only what any reader can act on: rules, checks, and a return contract ("report it back" rather than "ask the user"). Do not assume a subagent will read a reference you point it at. Anything a worker must follow goes in the body or into its prompt.
 
@@ -20,7 +21,7 @@ The host is pi-pi, and its loader decides what a skill can be:
 
 - State the task the skill must serve, in the user's own words, before searching. A scout that searches for a category returns the category's most popular member.
 - Extract the constraints that disqualify a candidate: host agent, required tooling, network access, language lock-ins, licence.
-- Check what is already installed. A skill duplicating one in `~/.pi/skills`, the project's `.pi/skills`, or pi-pi's bundled set is a finding, not a candidate.
+- Check what is already installed. A skill duplicating one in the global or project skill folders, or one of pi-pi's own, is a finding, not a candidate; one that would compete with pi-pi's is better adopted as an extension or replacement of it.
 - Settle how far the skill may couple to this host. Default to pi-pi-native; ask only when the request implies the skill must travel — a public repository, another agent, a colleague on a different host. The answer narrows the candidate pool as much as it shapes what you write, so it belongs here rather than at the drafting stage.
 - Decide what "good enough to adopt" means here, before looking. Without it every candidate looks partial.
 

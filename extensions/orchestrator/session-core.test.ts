@@ -6,7 +6,6 @@ import { getDefaultConfig, normalizeConfigDurations } from "./config.js";
 import { Orchestrator } from "./orchestrator.js";
 import { clearPauses, forgetLastGood, isPaused, listPauses, pause, setCatalog, unpause } from "./routing.js";
 import { classifyContinuation, isMainTurnStalled, preloadSkillsForSpawn, registerEventHandlers, registerLoadSkill, registerSubagentPromptcap, renderGenericPrompt, startWorkers } from "./event-handlers.js";
-import { listLayeredSkills } from "./skills-manifest.js";
 import { createUsageTracker } from "./usage-tracker.js";
 import initExtension from "./index.js";
 import { listAgentDefinitions } from "./agents/registry.js";
@@ -1507,14 +1506,16 @@ describe("session-first core", () => {
     expect(folded[2].content[0].text).toBe("[omitted: 4000B]");
   });
 
-  it("makes layered skills loadable in worker processes", async () => {
+  it("makes layered skills loadable in worker processes, old names included", async () => {
     const pi = makePi();
-    registerLoadSkill(pi, "/tmp/project");
+    registerLoadSkill(pi, { cwd: "/tmp/project", config: normalizeConfigDurations(getDefaultConfig()), lastCtx: null });
     const registration = pi.registerTool.mock.calls.find((call: any[]) => call[0].name === "load_skill")[0];
-    expect(registration.description).toContain("code-rules");
-    const result = await registration.execute("id", { name: "code-rules" });
+    const result = await registration.execute("id", { name: "pp-code-rules" });
     expect(result.isError).not.toBe(true);
-    expect(result.content[0].text).toContain('<skill name="code-rules" source="bundled" dir=');
+    expect(result.content[0].text).toContain('<skill name="pp-code-rules" source="bundled" dir=');
+    const old = await registration.execute("id", { name: "code-rules" });
+    expect(old.content[0].text).toBe(result.content[0].text);
+    expect(old.details.alias).toBe("code-rules");
   });
 
   describe("skills preloaded into a spawn", () => {
@@ -1567,29 +1568,46 @@ describe("session-first core", () => {
       }
     });
 
-    // A project skill shadows the bundled one by name, audience included: a
-    // local code-rules without the key turns the shared one main-only.
-    it("follows the shadowing skill's audience", () => {
+    // A replacement keeps pi-pi's skill's audience: the code rules still reach
+    // workers, under the name the agent sees in its catalog.
+    it("hands the code rules' replacement to workers under its own name, once", () => {
       const { project, orchestrator } = setup();
       try {
-        mkdirSync(join(project, ".pi", "skills", "code-rules"), { recursive: true });
-        writeFileSync(join(project, ".pi", "skills", "code-rules", "SKILL.md"), "---\nname: code-rules\ndescription: local rules\n---\n\nLocal.\n");
-        expect(preloadSkillsForSpawn(orchestrator, ["code-rules"])).toContain("written for the main agent");
+        mkdirSync(join(project, ".pi", "skills", "house-rules"), { recursive: true });
+        writeFileSync(join(project, ".pi", "skills", "house-rules", "SKILL.md"), "---\nname: house-rules\ndescription: local rules\n---\n\nLocal.\n");
+        mkdirSync(join(project, ".pp"), { recursive: true });
+        writeFileSync(join(project, ".pp", "config.json"), JSON.stringify({ skills: { entries: { "house-rules": { replaces: "pp-code-rules" } } } }));
+        const documents = preloadSkillsForSpawn(orchestrator, ["house-rules", "pp-code-rules", "code-rules"]);
+        expect(documents).toHaveLength(1);
+        expect((documents as string[])[0]).toContain('<skill name="house-rules" replaces="pp-code-rules" source="project"');
         const prompt = renderGenericPrompt(orchestrator, { cwd: project, model: { provider: "test", id: "model" } } as any, ["Agent", "load_skill"]);
-        expect(prompt).not.toContain('skills: ["code-rules"]');
+        expect(prompt).toContain('Pass skills: ["house-rules"] on every spawn that writes code.');
+        expect(prompt).toContain("- house-rules: local rules (project, replaces pp-code-rules, subagents)");
       } finally {
         rmSync(project, { recursive: true, force: true });
       }
     });
 
-    it("tells the main agent to pass code-rules only while it is shareable", () => {
+    it("tells the main agent to pass the code rules only while they are shareable", () => {
       const { project, orchestrator } = setup();
       try {
         const prompt = renderGenericPrompt(orchestrator, { cwd: project, model: { provider: "test", id: "model" } } as any, ["Agent", "load_skill"]);
-        expect(prompt).toContain('Pass skills: ["code-rules"] on every spawn that writes code.');
+        expect(prompt).toContain('Pass skills: ["pp-code-rules"] on every spawn that writes code.');
         orchestrator.config.skills.loadBundled = false;
         const without = renderGenericPrompt(orchestrator, { cwd: project, model: { provider: "test", id: "model" } } as any, ["Agent", "load_skill"]);
-        expect(without).not.toContain('skills: ["code-rules"]');
+        expect(without).not.toContain("Pass skills:");
+      } finally {
+        rmSync(project, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps a project's skills from an untrusted project out of spawns and the catalog", () => {
+      const { project, orchestrator } = setup();
+      try {
+        orchestrator.lastCtx = { isProjectTrusted: () => false } as any;
+        expect(preloadSkillsForSpawn(orchestrator, ["shared-rules"])).toContain('Unknown skill "shared-rules"');
+        const prompt = renderGenericPrompt(orchestrator, { cwd: project, model: { provider: "test", id: "model" } } as any, ["Agent", "load_skill"]);
+        expect(prompt).not.toContain("shared-rules");
       } finally {
         rmSync(project, { recursive: true, force: true });
       }
@@ -1618,18 +1636,13 @@ describe("session-first core", () => {
     });
   });
 
-  // The <skills> catalog already carries every description and the rule that
-  // makes them triggers, and load_skill is granted to the main agent alone, so
-  // a description repeated here is paid twice and read once.
-  it("lists skill names without repeating the catalog's descriptions", () => {
+  // Registered once, while the skills change under it: names here would go
+  // stale, and the <skills> catalog carries them all.
+  it("names no skills in load_skill's description", () => {
     const pi = makePi();
-    registerLoadSkill(pi, "/tmp/project");
+    registerLoadSkill(pi, { cwd: "/tmp/project", config: normalizeConfigDurations(getDefaultConfig()), lastCtx: null });
     const registration = pi.registerTool.mock.calls.find((call: any[]) => call[0].name === "load_skill")[0];
-
-    for (const skill of listLayeredSkills("/tmp/project")) {
-      expect(registration.description).toContain(skill.name);
-      expect(registration.description).not.toContain(skill.description);
-    }
+    expect(registration.description).not.toMatch(/pp-|Available:/);
   });
 
   it("registers every worker role with recall into the main session", () => {

@@ -1,5 +1,5 @@
 ---
-name: git-work
+name: pp-git-work
 description: Load BEFORE the first commit in a repository, and BEFORE any git operation beyond committing — merge or rebase a branch, resolve conflicts, cherry-pick, sync a fork or vendored copy with upstream while keeping local patches, find when or why something changed, or summarize changes since a tag or release ("что изменилось с прошлого тега", changelog, release notes, "смержи main", "обнови до апстрима"). Covers the commit contract, conflict resolution by intent, large drift, patch preservation, history archaeology, and release notes.
 ---
 

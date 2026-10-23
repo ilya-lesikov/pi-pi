@@ -1,5 +1,5 @@
 ---
-name: code-rules
+name: pp-code-rules
 description: Load BEFORE writing or editing source code, and name it in the skills parameter of every subagent spawned to write code. Covers scope, comments, visibility, function shape, leftovers, and the checks that must pass after an edit.
 audience: any
 ---

@@ -87,6 +87,16 @@ function session() {
 }
 
 describe("session lifecycle", () => {
+  it("says at startup when pi's trust keeps a project's skills out", async () => {
+    mkdirSync(join(dir, ".pi", "skills", "local"), { recursive: true });
+    writeFileSync(join(dir, ".pi", "skills", "local", "SKILL.md"), "---\nname: local\ndescription: local\n---\n\nBody.\n");
+    const { pi, ctx } = session();
+    ctx.isProjectTrusted = () => false;
+    await emit(pi, "session_start", {}, ctx);
+    expect(ctx.ui.notify.mock.calls.map((call: any[]) => String(call[0])).join("\n")).toContain("pi does not trust this project, so its skills");
+    await emit(pi, "session_shutdown", {}, ctx);
+  });
+
   it("hides pi's own working row in the terminal, where the footer says what the agent does", async () => {
     const { pi, ctx } = session();
     ctx.ui.setWorkingVisible = vi.fn();
