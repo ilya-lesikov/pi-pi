@@ -284,7 +284,9 @@ describe("skills", () => {
   it("lets a project's replacement win over a global one, and two in one file cancel out", () => {
     writeSkill(global, "one", "one");
     writeSkill(global, "two", "two");
-    expect(skills({ global: { one: { replaces: "pp-git-work" } }, project: { two: { replaces: "pp-git-work" } } }).byName.get("pp-git-work")?.base.name).toBe("two");
+    const projectWins = skills({ global: { one: { replaces: "pp-git-work" } }, project: { two: { replaces: "pp-git-work" } } });
+    expect(projectWins.byName.get("pp-git-work")?.base.name).toBe("two");
+    expect(projectWins.issues).toContainEqual(expect.objectContaining({ kind: "replacement-conflict", skill: "one" }));
     const tie = skills({ global: { one: { replaces: "pp-git-work" }, two: { replaces: "pp-git-work" } } });
     expect(tie.byName.get("pp-git-work")?.base.name).toBe("pp-git-work");
     expect(tie.issues).toContainEqual(expect.objectContaining({ kind: "replacement-conflict", skill: "pp-git-work" }));

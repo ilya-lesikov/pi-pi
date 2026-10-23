@@ -218,8 +218,8 @@ function skillFiles(folder: string, issues: SkillIssue[]): string[] {
     } catch {
       return;
     }
-    if (entries.includes("SKILL.md")) {
-      if (isRegularFile(join(dir, "SKILL.md"))) files.push(join(dir, "SKILL.md"));
+    if (entries.includes("SKILL.md") && isRegularFile(join(dir, "SKILL.md"))) {
+      files.push(join(dir, "SKILL.md"));
       return;
     }
     for (const entry of entries) {
@@ -427,7 +427,11 @@ export function resolveSkills(inputs: SkillInputs): SkillSet {
       continue;
     }
     replacementOf.set(target, top[0]!.skill);
-    for (const candidate of candidates) if (candidate !== top[0]) linked.delete(candidate.skill.name);
+    for (const candidate of candidates) {
+      if (candidate === top[0]) continue;
+      linked.delete(candidate.skill.name);
+      issues.push({ kind: "replacement-conflict", skill: candidate.skill.name, message: `${candidate.skill.name} replaces ${target} in the global settings, but this project's ${top[0]!.skill.name} does, so ${candidate.skill.name} is a skill of its own here.` });
+    }
   }
 
   const byName = new Map<string, ResolvedSkill>();

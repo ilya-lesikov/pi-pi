@@ -115,8 +115,11 @@ export async function showSkillsMenu(kit: SkillsMenuKit, orchestrator: Orchestra
       rows.set(title, skill);
       options.push({ title, description: attention.get(skill.name) ?? skill.description });
     }
+    // Problems with no skill to hang on: files that could not be read, folders cut short, trust.
+    const general = set.issues.filter((issue) => !issue.skill && issue.kind !== "shadowed");
     const header = `Skills — ${set.found.size} found · ${set.catalog.length} in the agent's catalog${attention.size ? ` · ${attention.size} need attention` : ""}`;
     const choice = await kit.select(ctx, header, [
+      ...(general.length ? [{ title: `${ATTENTION}${general.length} problem${general.length === 1 ? "" : "s"} reading skills`, description: general[0]!.message }] : []),
       ...options,
       { title: filter ? `Search: "${filter}"` : "Search…", description: filter ? "Change or clear the filter" : "Show only skills whose name or description matches" },
       { title: "Check overlaps…", description: overlapSummary(check) },
@@ -124,6 +127,10 @@ export async function showSkillsMenu(kit: SkillsMenuKit, orchestrator: Orchestra
       { title: BACK, description: "Return to the previous menu" },
     ]);
     if (!choice || choice === BACK) return;
+    if (choice.startsWith(ATTENTION) && choice.endsWith("reading skills")) {
+      await kit.report(ctx, "pi-pi · skill problems", general.map((issue) => `- ${issue.message}`).join("\n"));
+      continue;
+    }
     if (choice.startsWith("Search")) {
       const typed = await kit.askText(ctx, "Filter skills by name or description (empty to clear):");
       if (typed !== undefined) filter = typed.trim();
@@ -145,7 +152,7 @@ export async function showSkillsMenu(kit: SkillsMenuKit, orchestrator: Orchestra
 function overlapSummary(check: OverlapCheck | undefined): string {
   if (!check) return "Ask the session's model which of your skills compete with pi-pi's";
   if (check.status === "skipped") return `Last check skipped: ${check.reason}`;
-  return check.overlaps.length === 0 ? "No overlaps found for the skills as they are" : `${check.overlaps.length} found; run again to refresh`;
+  return check.overlaps.length === 0 ? "None unsettled from the last check; run again after adding skills" : `${check.overlaps.length} unsettled from the last check; run again to refresh`;
 }
 
 async function showSkill(kit: SkillsMenuKit, orchestrator: Orchestrator, ctx: any, name: string): Promise<void> {
@@ -256,12 +263,16 @@ async function showOverlaps(kit: SkillsMenuKit, orchestrator: Orchestrator, ctx:
     return;
   }
   for (;;) {
+    // Only the pairs still unsettled: one linked or kept just now drops out.
+    const current = cachedOverlaps(ctx, currentSkillSet(orchestrator));
+    const overlaps = current?.status === "checked" ? current.overlaps : [];
+    if (overlaps.length === 0) return;
     const choice = await kit.select(ctx, `Skills that compete with pi-pi's.${unchecked}`, [
-      ...check.overlaps.map((overlap) => ({ title: `${overlap.user} ↔ ${overlap.bundled}`, description: overlap.reason || "Both apply to the same step" })),
+      ...overlaps.map((overlap) => ({ title: `${overlap.user} ↔ ${overlap.bundled}`, description: overlap.reason || "Both apply to the same step" })),
       { title: BACK, description: "Return to the skills list" },
     ]);
     if (!choice || choice === BACK) return;
-    const overlap = check.overlaps.find((candidate) => choice === `${candidate.user} ↔ ${candidate.bundled}`);
+    const overlap = overlaps.find((candidate) => choice === `${candidate.user} ↔ ${candidate.bundled}`);
     if (overlap) await showOverlap(kit, orchestrator, ctx, overlap);
   }
 }

@@ -403,7 +403,7 @@ describe("/pp › Settings › other screens", () => {
       ctx = { ...ctx, model: { provider: "p", id: "m" }, modelRegistry: { complete } };
       script(
         "Skills", "Check overlaps…", "deep-review ↔ pp-review", "Extend pp-review with deep-review", "Set globally",
-        "Back", /^⚠ deep-review|^deep-review/, "Back", "Back", "Close",
+        /^deep-review/, "Back", "Back", "Close",
       );
       await run();
       expect(global().skills.entries).toEqual({ "deep-review": { extends: "pp-review" } });
@@ -433,6 +433,14 @@ describe("/pp › Settings › other screens", () => {
       await run();
       expect(project().skills.entries).toEqual({ "deep-review": { standalone: true } });
       expect(notify.mock.calls.map((call) => String(call[0])).join("\n")).toContain("pi does not trust it");
+    });
+
+    it("shows problems reading skills that belong to no skill", async () => {
+      mkdirSync(join(skillsDir, "broken"));
+      writeFileSync(join(skillsDir, "broken", "SKILL.md"), "---\nname: broken\n---\n");
+      script("Skills", /^⚠ 1 problem reading skills$/, "Back", "Close");
+      await run();
+      expect(notify.mock.calls.map((call) => String(call[0])).join("\n")).toContain("it has no description");
     });
 
     it("says the overlap check was skipped when there is no model, rather than that there are none", async () => {
