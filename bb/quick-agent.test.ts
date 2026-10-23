@@ -32,9 +32,9 @@ let input = "";
 process.stdin.setEncoding("utf8").on("data", (chunk) => { input += chunk; }).on("end", () => {
   const mode = process.env.FAKE_MODE;
   if (mode === "hang") {
-    // Deaf to SIGTERM, so only the group's SIGKILL ends it once pi is gone.
-    const grandchild = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });
-    log({ kind: "run", input, pid: process.pid, grandchild: grandchild.pid });
+    // Deaf to SIGTERM, so only the group's SIGKILL ends it once pi is gone; reported once it is deaf, not before.
+    const grandchild = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); process.stdout.write('deaf'); setInterval(() => {}, 1000)"], { stdio: ["ignore", "pipe", "ignore"] });
+    grandchild.stdout.once("data", () => log({ kind: "run", input, pid: process.pid, grandchild: grandchild.pid }));
     setInterval(() => {}, 1000);
     return;
   }
