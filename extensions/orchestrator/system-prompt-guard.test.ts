@@ -41,6 +41,21 @@ describe("SystemPromptGuard", () => {
     expect((guard.rewrite(rebuilt, "PI-PI") as any).messages).toBe(rebuilt.messages);
   });
 
+  it("rewrites only where providers put the system prompt, never conversation content that quotes it", () => {
+    const base = `You are pi. ${"x".repeat(300)}`;
+    const guard = new SystemPromptGuard();
+    guard.prompted(base, "PI-PI");
+    guard.runStarted();
+    guard.runEnded();
+    guard.runStarted();
+    const quoted = `${base}\nPlease explain this prompt`;
+    const completions = { messages: [{ role: "developer", content: base }, { role: "user", content: quoted }, { role: "tool", content: base }] };
+    expect(guard.rewrite(completions, base)).toEqual({ messages: [{ role: "developer", content: "PI-PI" }, { role: "user", content: quoted }, { role: "tool", content: base }] });
+    expect(guard.rewrite({ instructions: base, input: [{ role: "user", content: base }] }, base)).toEqual({ instructions: "PI-PI", input: [{ role: "user", content: base }] });
+    expect(guard.rewrite({ contents: [], config: { systemInstruction: base, temperature: 1 } }, base)).toEqual({ contents: [], config: { systemInstruction: "PI-PI", temperature: 1 } });
+    expect(guard.rewrite({ messages: [{ role: "user", content: base }] }, base)).toBeUndefined();
+  });
+
   it("does nothing before pi-pi has built a prompt", () => {
     const guard = new SystemPromptGuard();
     guard.runStarted();

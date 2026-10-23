@@ -59,8 +59,8 @@ export class PendingQuestions {
   private showing: { controller: AbortController; afterRun: boolean } | null = null;
   /** An answer steered into a run that goes on with the user's own message first, until the model has it. */
   private unseen: { question: Question; message: AnswerMessage } | null = null;
-  /** An answer sent to start a run of its own, until that run starts. */
-  private starting: { id: string; timer: ReturnType<typeof setTimeout> } | null = null;
+  /** An answer sent to start a run of its own, until the model has it; `runSeen` once a run started after it. */
+  private starting: { id: string; message: AnswerMessage; timer: ReturnType<typeof setTimeout>; runSeen: boolean } | null = null;
   private running = false;
   private generation = 0;
   private sequence = 0;
@@ -142,10 +142,13 @@ export class PendingQuestions {
   /** The run settled: a question left for this moment opens now. */
   settled(ctx: any): void {
     this.running = false;
+    // A run ended without the answer it was to start with: pi did not start one on it.
+    if (this.starting?.runSeen) this.notStarted();
     // A run that ended without taking its steered answer in was stopped, and pi dropped it with its queue: it is kept for the next run.
+    // One still in pi's queue goes into the next run by itself.
     const dropped = this.unseen;
     this.unseen = null;
-    if (dropped) {
+    if (dropped && !ctx?.hasPendingMessages?.()) {
       try {
         this.host.send(dropped.message, { triggerTurn: false });
       } catch {}
@@ -176,15 +179,20 @@ export class PendingQuestions {
 
   /** A message entered the conversation: an answer in it has reached the model's context. */
   messageStarted(message: any): void {
-    if (message?.role === "custom" && message.customType === ANSWER_TYPE) this.unseen = null;
+    if (message?.role !== "custom" || message.customType !== ANSWER_TYPE) return;
+    this.unseen = null;
+    if (this.starting && message.details?.answerId === this.starting.id) {
+      clearTimeout(this.starting.timer);
+      this.starting = null;
+    }
   }
 
   runStarted(): void {
     this.running = true;
-    // Nothing else can start a run between the answer's send and this: the run is the answer's.
+    // A run is under way: whether it holds the answer is known when it ends, however long its start takes.
     if (this.starting) {
       clearTimeout(this.starting.timer);
-      this.starting = null;
+      this.starting.runSeen = true;
     }
   }
 
@@ -266,17 +274,24 @@ export class PendingQuestions {
     }
     const id = `a${++this.sequence}`;
     const timer = setTimeout(() => {
-      if (this.starting?.id !== id) return;
-      this.starting = null;
-      getLogger().warn({ s: "ask" }, "the run for an answer did not start; keeping the answer for the next message");
-      try {
-        this.host.send(message, { triggerTurn: false });
-      } catch {}
-      this.host.warn("pi did not start the agent on your answer. It is kept in the conversation: send a message to continue.");
+      if (this.starting?.id === id && !this.starting.runSeen) this.notStarted();
     }, ANSWER_START_MS);
     timer.unref?.();
-    this.starting = { id, timer };
+    this.starting = { id, message, timer, runSeen: false };
     this.host.send({ ...message, details: { ...message.details, answerId: id } }, { triggerTurn: true });
+  }
+
+  /** pi reports a run it could not start only to its log: the answer is kept for the next message, and the user told. */
+  private notStarted(): void {
+    const starting = this.starting;
+    if (!starting) return;
+    clearTimeout(starting.timer);
+    this.starting = null;
+    getLogger().warn({ s: "ask" }, "the run for an answer did not start; keeping the answer for the next message");
+    try {
+      this.host.send(starting.message, { triggerTurn: false });
+    } catch {}
+    this.host.warn("pi did not start the agent on your answer. It is kept in the conversation: send a message to continue.");
   }
 
   /**

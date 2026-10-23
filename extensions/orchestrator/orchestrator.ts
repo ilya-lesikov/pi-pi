@@ -64,7 +64,7 @@ export class Orchestrator {
   questions = new PendingQuestions({
     send: (message, options) => this.pi.sendMessage(message as any, options as any),
     // bb shows nothing said while idle until a turn opens; a report it shows at once.
-    warn: (text) => void report(this.lastCtx, "Your answer", text, "warning"),
+    warn: (text) => void report(this.lastCtx, "Your answer", text, "warning").catch(() => {}),
   });
   /** Where the root session's workers write their transcripts; null without a session id. */
   workerTranscripts: TranscriptStore | null = null;

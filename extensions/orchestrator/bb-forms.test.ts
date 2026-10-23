@@ -402,11 +402,28 @@ describe("ask_user and confirm under bb", () => {
       await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
       asking.questions.runStarted();
       await vi.advanceTimersByTimeAsync(ANSWER_START_MS * 2);
+      asking.questions.messageStarted({ role: "custom", ...asking.sent[0]!.message });
+      asking.questions.settled({ ...ctx, isIdle: () => true });
       expect(asking.sent).toHaveLength(1);
       expect(asking.warnings).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("does not take a run something else started as the answer's, when pi started none on it", async () => {
+    const { forms } = plugin(() => ({ state: "submitted", value: { kind: "confirm", decision: "yes" } }), { kinds: ["ask", "confirm"] });
+    const { ctx, asking } = tools(forms);
+    await asking.registered.get("confirm").execute("id", { question: "Go?" }, undefined, undefined, ctx);
+    await asking.questions.turnEnded(ctx, EXPLAINED);
+    asking.questions.settled({ ...ctx, isIdle: () => true });
+    await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
+    // A worker's update starts a run, and it ends without the answer in it.
+    asking.questions.runStarted();
+    asking.questions.settled({ ...ctx, isIdle: () => true });
+    expect(asking.sent[1]).toEqual({ message: expect.objectContaining({ content: expect.stringMatching(/^User confirmed: yes/) }), options: { triggerTurn: false } });
+    expect(asking.sent[1]!.message.details).not.toHaveProperty("answerId");
+    expect(asking.warnings).toHaveLength(1);
   });
 
   it("waits out a compaction before starting a run on an after-run answer, and steers it into a run already going", async () => {
@@ -422,6 +439,7 @@ describe("ask_user and confirm under bb", () => {
     idle = true;
     await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
     asking.questions.runStarted();
+    asking.questions.messageStarted({ role: "custom", ...asking.sent[0]!.message });
     asking.questions.settled(busyCtx);
 
     await asking.registered.get("confirm").execute("id", { question: "Again?" }, undefined, undefined, busyCtx);
@@ -467,6 +485,19 @@ describe("ask_user and confirm under bb", () => {
     asking.questions.settled(busyCtx);
     expect(asking.sent[1]).toEqual({ message: asking.sent[0]!.message, options: { triggerTurn: false } });
     expect(asking.questions.blockReason("bash")).toBeUndefined();
+  });
+
+  it("leaves a steered answer still in pi's queue when the run ends, since the next run takes it", async () => {
+    const { forms } = plugin(() => ({ state: "submitted", value: { kind: "confirm", decision: "no" } }), { kinds: ["ask", "confirm"] });
+    const { ctx, asking } = tools(forms);
+    const busyCtx = { ...ctx, isIdle: () => false, hasPendingMessages: () => true };
+    await asking.registered.get("confirm").execute("id", { question: "Drop it?" }, undefined, undefined, busyCtx);
+    await asking.questions.turnEnded({ ...busyCtx, hasPendingMessages: () => false }, EXPLAINED);
+    asking.questions.settled(busyCtx);
+    asking.questions.runStarted();
+    await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
+    asking.questions.settled(busyCtx);
+    expect(asking.sent).toHaveLength(1);
   });
 
   it("after the run, lets a reply typed in the chat through to the agent and takes the form down", async () => {

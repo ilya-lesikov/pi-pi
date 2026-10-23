@@ -54,14 +54,15 @@ export class SystemPromptGuard {
         const next = value.map(walk);
         return next.some((item, i) => item !== value[i]) ? next : value;
       }
-      if (value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
+      if (isPlain(value)) {
         const entries = Object.entries(value);
         const next = entries.map(([key, inner]) => [key, walk(inner)] as const);
         return next.some(([, inner], i) => inner !== entries[i]![1]) ? Object.fromEntries(next) : value;
       }
       return value;
     };
-    const next = walk(payload);
+    // Only where providers put the system prompt: conversation content that quotes it stays as it is.
+    const next = inSystemPositions(payload, walk);
     if (replaced === 0) return undefined;
     getLogger().debug({ s: "system-prompt", replaced }, "restored pi-pi's system prompt in a run started without before_agent_start");
     return next;
@@ -70,6 +71,36 @@ export class SystemPromptGuard {
 
 /** How much of pi's base prompt identifies a rebuilt one. */
 const OPENING = 200;
+
+const isPlain = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
+
+/**
+ * Applies `fix` to the places pi-ai's providers send the system prompt:
+ * Anthropic's and Bedrock's `system`, the Responses and Codex `instructions`,
+ * Google's `systemInstruction` (also under `config`), and a system or
+ * developer message in `messages` or `input`.
+ */
+function inSystemPositions(payload: unknown, fix: (value: unknown) => unknown): unknown {
+  if (!isPlain(payload)) return payload;
+  let next: Record<string, unknown> = payload;
+  const set = (key: string, value: unknown) => {
+    if (value === next[key]) return;
+    if (next === payload) next = { ...payload };
+    next[key] = value;
+  };
+  for (const key of ["system", "instructions", "systemInstruction"]) if (key in payload) set(key, fix(payload[key]));
+  if (isPlain(payload.config) && "systemInstruction" in payload.config) {
+    const value = fix(payload.config.systemInstruction);
+    if (value !== payload.config.systemInstruction) set("config", { ...payload.config, systemInstruction: value });
+  }
+  for (const key of ["messages", "input"]) {
+    const list = payload[key];
+    if (!Array.isArray(list)) continue;
+    const fixed = list.map((item) => (isPlain(item) && (item.role === "system" || item.role === "developer") ? fix(item) : item));
+    if (fixed.some((item, i) => item !== list[i])) set(key, fixed);
+  }
+  return next;
+}
 
 export function registerSystemPromptGuard(pi: ExtensionAPI, guard: SystemPromptGuard): void {
   pi.on("agent_start", async () => guard.runStarted());
