@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FormSpec as PluginFormSpec, FormValue as PluginFormValue } from "../../bb/forms.js";
 import { BbForms, resetBbForms, type FormSpec, type FormValue } from "./bb-forms.js";
 import { EXPLAINED, questionTools } from "./test-helpers.js";
+import { ANSWER_START_MS } from "./ask/deferred.js";
 
 // The plugin keeps its own copy of the form types; these fail to compile when the two drift apart.
 const specForPlugin = (spec: FormSpec): PluginFormSpec => spec;
@@ -365,10 +366,51 @@ describe("ask_user and confirm under bb", () => {
     expect(await asking.questions.turnEnded(ctx, EXPLAINED)).toBe(true);
     expect(calls.some((call) => call.method === "form_open")).toBe(false);
     expect(asking.questions.waiting).toBe(true);
-    asking.questions.settled(ctx);
-    await vi.waitFor(() => expect(asking.prompts).toEqual(["User answered: B"]));
-    // The answer starts the next run as its prompt; the chat shows it through a message the model does not get.
-    expect(asking.sent).toEqual([{ message: expect.objectContaining({ customType: "pp-answer-shown", content: "User answered: B", display: true }), options: { deliverAs: "nextTurn", triggerTurn: false } }]);
+    asking.questions.settled({ ...ctx, isIdle: () => true });
+    await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
+    // The answer starts the next run.
+    expect(asking.sent[0]).toEqual({ message: expect.objectContaining({ customType: "pp-answer", content: "User answered: B", display: true, details: expect.objectContaining({ answerId: expect.any(String) }) }), options: { triggerTurn: true } });
+  });
+
+  it("keeps an after-run answer for the next message, and says so, when pi does not start a run on it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { forms } = plugin(() => ({ state: "submitted", value: { kind: "confirm", decision: "yes" } }), { kinds: ["ask", "confirm"] });
+      const { ctx, asking } = tools(forms);
+      await asking.registered.get("confirm").execute("id", { question: "Go?" }, undefined, undefined, ctx);
+      await asking.questions.turnEnded(ctx, EXPLAINED);
+      asking.questions.settled({ ...ctx, isIdle: () => true });
+      await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
+      expect(asking.sent[0]!.options).toEqual({ triggerTurn: true });
+      await vi.advanceTimersByTimeAsync(ANSWER_START_MS);
+      expect(asking.sent[1]).toEqual({ message: expect.objectContaining({ content: expect.stringMatching(/^User confirmed: yes/) }), options: { triggerTurn: false } });
+      expect(asking.warnings).toEqual(["pi did not start the agent on your answer. It is kept in the conversation: send a message to continue."]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits out a compaction before starting a run on an after-run answer, and steers it into a run already going", async () => {
+    const { forms } = plugin(() => ({ state: "submitted", value: { kind: "confirm", decision: "yes" } }), { kinds: ["ask", "confirm"] });
+    const { ctx, asking } = tools(forms);
+    let idle = false;
+    const busyCtx = { ...ctx, isIdle: () => idle };
+    await asking.registered.get("confirm").execute("id", { question: "Go?" }, undefined, undefined, busyCtx);
+    await asking.questions.turnEnded(busyCtx, EXPLAINED);
+    asking.questions.settled(busyCtx);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(asking.sent).toEqual([]);
+    idle = true;
+    await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
+    asking.questions.messageStarted(asking.sent[0]!.message);
+
+    await asking.registered.get("confirm").execute("id", { question: "Again?" }, undefined, undefined, busyCtx);
+    await asking.questions.turnEnded(busyCtx, EXPLAINED);
+    asking.questions.settled(busyCtx);
+    // A worker's update started a run while the form was up.
+    asking.questions.runStarted();
+    await vi.waitFor(() => expect(asking.sent).toHaveLength(2));
+    expect(asking.sent[1]!.options).toEqual({ deliverAs: "steer", triggerTurn: true });
   });
 
   it("after the run, lets a reply typed in the chat through to the agent and takes the form down", async () => {
@@ -379,7 +421,7 @@ describe("ask_user and confirm under bb", () => {
     const tool = asking.registered.get("confirm");
     await tool.execute("id", { question: "Go?" }, undefined, undefined, ctx);
     await asking.questions.turnEnded(ctx, EXPLAINED);
-    asking.questions.settled(ctx);
+    asking.questions.settled({ ...ctx, isIdle: () => true });
     await vi.waitFor(() => expect(calls.some((call) => call.method === "form_poll")).toBe(true));
     expect(forms.takeTyped("yes, and also bump the version")).toBe(false);
     asking.questions.userWrote(false);
@@ -444,11 +486,10 @@ describe("ask_user and confirm under bb", () => {
       const { ctx, asking, ui } = tools(forms);
       await asking.registered.get("confirm").execute("id", { question: "Go?" }, undefined, undefined, ctx);
       await asking.questions.turnEnded(ctx, EXPLAINED);
-      asking.questions.settled(ctx);
+      asking.questions.settled({ ...ctx, isIdle: () => true });
       await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
       expect(asking.sent[0]!.options).toEqual({ triggerTurn: false });
       expect(asking.sent[0]!.message.content).toMatch(missingForm ? /could not be shown.*wait for their next message/ : /bb took the question down \(thread-stopped\) after your turn had ended\. Do not do it/);
-      expect(asking.prompts).toEqual([]);
       expect(ui.confirm).not.toHaveBeenCalled();
       expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/form_open"))).toBe(true);
     }

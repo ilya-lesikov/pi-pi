@@ -31,6 +31,7 @@ import { registerBashGuard } from "./bash-guard.js";
 import { registerBbBridge } from "./bb-bridge.js";
 import { registerAskUser, registerConfirm } from "./ask/index.js";
 import { registerQuestionHooks } from "./ask/deferred.js";
+import { registerSystemPromptGuard } from "./system-prompt-guard.js";
 import { LspManager } from "./lsp/manager.js";
 import { editDiagnostics, registerLspTool, registerLspWarmup } from "./lsp/tool.js";
 import { createWorkers, registerWorkerToolsFor, resumeInPlace, resumeOnNewRouting, WORKER_MESSAGE_TYPE, type WorkerHooks, recoveringWorkers } from "./workers/index.js";
@@ -786,6 +787,7 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
       orchestrator.pendingContinuations.delete(prompt);
       if (Number(continuation[1]) !== orchestrator.continuationGeneration) {
         resetRequestActivity(orchestrator);
+        orchestrator.systemPromptGuard.prompted(event?.systemPrompt);
         return { systemPrompt: "This is an obsolete automatic continuation superseded by newer user input. Take no actions and respond only: Superseded." };
       }
     } else {
@@ -795,8 +797,11 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
     }
     const registered = pi.getAllTools().map((tool) => tool.name);
     const names = [...new Set([...HOST_BUILTINS, ...registered])];
-    return { systemPrompt: renderGenericPrompt(orchestrator, ctx, names) };
+    const systemPrompt = renderGenericPrompt(orchestrator, ctx, names);
+    orchestrator.systemPromptGuard.prompted(event?.systemPrompt, systemPrompt);
+    return { systemPrompt };
   });
+  registerSystemPromptGuard(pi, orchestrator.systemPromptGuard);
 
   // The afterEdit commands run first: a formatter they include rewrites the
   // file, and diagnostics taken before it would describe a version that is gone.

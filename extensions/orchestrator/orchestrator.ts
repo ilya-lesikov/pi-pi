@@ -15,6 +15,7 @@ import type { TranscriptStore } from "./workers/transcripts.js";
 import { WorkerHold } from "./workers/hold.js";
 import { MainStatusTracker } from "./main-status.js";
 import { PendingQuestions } from "./ask/deferred.js";
+import { SystemPromptGuard } from "./system-prompt-guard.js";
 import type { WorkerManager } from "./workers/manager.js";
 import type { WorkerSessionFactory } from "./workers/types.js";
 import type { WorkerWidget } from "./workers/ui.js";
@@ -57,10 +58,12 @@ export class Orchestrator {
     holdingWorkers: () => (this.holdingRun ? this.workers?.active().length ?? 0 : 0),
     activeWaits: () => this.workers?.list().filter((record) => record.waitHolds > 0 && record.status === "running").length ?? 0,
   });
+  /** Keeps pi-pi's system prompt on runs pi starts without asking for one. */
+  systemPromptGuard = new SystemPromptGuard();
   /** ask_user and confirm questions waiting for the end of the turn, or open. */
   questions = new PendingQuestions({
     send: (message, options) => this.pi.sendMessage(message as any, options as any),
-    prompt: (text) => this.pi.sendUserMessage(text, { deliverAs: "followUp" }),
+    warn: (text) => notice(this.lastCtx, text, "warning"),
   });
   /** Where the root session's workers write their transcripts; null without a session id. */
   workerTranscripts: TranscriptStore | null = null;

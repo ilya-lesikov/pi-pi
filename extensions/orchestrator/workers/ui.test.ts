@@ -66,7 +66,7 @@ describe("worker update renderer", () => {
     const handlers = new Map<string, () => Promise<void>>();
     const orchestrator: any = {
       workers: null,
-      questions: new PendingQuestions({ send: () => {}, prompt: () => {} }),
+      questions: new PendingQuestions({ send: () => {}, warn: () => {} }),
       pi: { registerMessageRenderer: (type: string, fn: any) => { expect(type).toBe(WORKER_MESSAGE_TYPE); render = fn; }, on: (name: string, fn: any) => handlers.set(name, fn) },
     };
     registerWorkerUi(orchestrator);
@@ -120,7 +120,7 @@ describe("worker update renderer", () => {
     const shortcuts = new Map<string, any>();
     const handlers = new Map<string, any[]>();
     const on = (event: string, handler: any) => handlers.set(event, [...(handlers.get(event) ?? []), handler]);
-    const orchestrator: any = { pi: { registerMessageRenderer: vi.fn(), on, registerShortcut: (key: string, options: any) => shortcuts.set(key, options) }, workers: setup().manager, questions: new PendingQuestions({ send: () => {}, prompt: () => {} }) };
+    const orchestrator: any = { pi: { registerMessageRenderer: vi.fn(), on, registerShortcut: (key: string, options: any) => shortcuts.set(key, options) }, workers: setup().manager, questions: new PendingQuestions({ send: () => {}, warn: () => {} }) };
     registerWorkerUi(orchestrator);
     let panel: { render(width: number): string[] } | null = null;
     let focus: unknown = "editor";

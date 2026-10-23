@@ -17,8 +17,17 @@ function script(): Step[] {
   }
 }
 
-function stream(model: Model<any>, context: Context) {
+function stream(model: Model<any>, context: Context, options?: { onPayload?: (payload: unknown, model: Model<any>) => unknown }) {
   const out = createAssistantMessageEventStream();
+  void send(model, context, options, out);
+  return out;
+}
+
+async function send(model: Model<any>, context: Context, options: { onPayload?: (payload: unknown, model: Model<any>) => unknown } | undefined, out: ReturnType<typeof createAssistantMessageEventStream>) {
+  // Shaped like the Anthropic request a subscription sends, and offered to extensions the way real providers do.
+  let payload: any = { system: [{ type: "text", text: "You are Claude Code." }, { type: "text", text: context.systemPrompt ?? "" }], messages: context.messages };
+  const replaced = await options?.onPayload?.(payload, model);
+  if (replaced !== undefined) payload = replaced;
   const steps = script();
   const index = context.messages.filter((message: any) => message.role === "assistant").length;
   const step = steps[index] ?? { text: "done" };
@@ -37,14 +46,11 @@ function stream(model: Model<any>, context: Context) {
     void import("node:fs").then(({ appendFileSync }) => appendFileSync(process.env.PP_FAKE_LOG!, `${JSON.stringify(context.messages)}\n`));
   }
   if (process.env.PP_FAKE_SYSTEM_LOG) {
-    void import("node:fs").then(({ appendFileSync }) => appendFileSync(process.env.PP_FAKE_SYSTEM_LOG!, `${JSON.stringify(context.systemPrompt ?? "")}\n`));
+    void import("node:fs").then(({ appendFileSync }) => appendFileSync(process.env.PP_FAKE_SYSTEM_LOG!, `${JSON.stringify(payload.system[1].text)}\n`));
   }
-  queueMicrotask(() => {
-    out.push({ type: "start", partial: message });
-    out.push({ type: "done", reason: message.stopReason as any, message });
-    out.end();
-  });
-  return out;
+  out.push({ type: "start", partial: message });
+  out.push({ type: "done", reason: message.stopReason as any, message });
+  out.end();
 }
 
 export default function (pi: ExtensionAPI) {
@@ -54,5 +60,10 @@ export default function (pi: ExtensionAPI) {
     api: "pp-fake-api" as any,
     models: [{ id: "scripted", name: "Scripted", reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 4096 }],
     streamSimple: stream as any,
+  });
+  // Starts a run the way pi-pi's worker updates and hidden continuations do.
+  pi.registerCommand("pp-fake-wake", {
+    description: "start a run from a custom message",
+    handler: async () => pi.sendMessage({ customType: "pp-fake-wake", content: "A worker finished.", display: true }, { triggerTurn: true }),
   });
 }

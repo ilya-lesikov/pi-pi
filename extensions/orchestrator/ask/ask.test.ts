@@ -524,7 +524,7 @@ describe("questions at the end of the turn", () => {
   it("keeps a question through a failed or empty turn, drops it when the turn is stopped, and keeps it for a message that joins the run", async () => {
     const sent: any[] = [];
     const register = (questions: PendingQuestions) => questions.register({ tool: "confirm", title: "Go?", form: "confirm", present: async () => ({ text: "x", details: {}, wake: true }) });
-    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), prompt: () => {} });
+    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), warn: () => {} });
     const fire = hooks(questions);
     register(questions);
     expect(await questions.turnEnded({}, { stopReason: "error" })).toBe(false);
@@ -542,7 +542,7 @@ describe("questions at the end of the turn", () => {
 
   it("is not held back by a worker's update queued while the turn ended, only by the user's message", async () => {
     const sent: any[] = [];
-    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), prompt: () => {} });
+    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), warn: () => {} });
     questions.register({ tool: "confirm", title: "Go?", form: "confirm", present: async () => ({ text: "User confirmed: yes.", details: {}, wake: true }) });
     expect(await questions.turnEnded({ hasPendingMessages: () => true }, EXPLAINED)).toBe(true);
     expect(sent).toHaveLength(1);
@@ -550,7 +550,7 @@ describe("questions at the end of the turn", () => {
 
   it("does not ask a question the user wrote past once the run ended, and tells the model so", async () => {
     const sent: any[] = [];
-    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), prompt: () => {} });
+    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), warn: () => {} });
     const fire = hooks(questions);
     questions.register({ tool: "confirm", title: "Go?", form: "confirm", present: async () => ({ text: "x", details: {}, wake: true }) });
     expect(await fire("input", { source: "rpc", text: "never mind" })).toEqual({ action: "continue" });
@@ -560,7 +560,7 @@ describe("questions at the end of the turn", () => {
 
   it("tells the model when the question could not be shown at all", async () => {
     const sent: any[] = [];
-    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), prompt: () => {} });
+    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), warn: () => {} });
     questions.register({ tool: "ask_user", title: "Pick", form: "ask", present: async () => { throw new Error("boom"); } });
     expect(await questions.turnEnded({}, EXPLAINED)).toBe(true);
     expect(sent[0]!.message.content).toMatch(/could not be shown to the user \(boom\)\. Ask it in plain prose/);
@@ -582,7 +582,7 @@ describe("questions at the end of the turn", () => {
 describe("questions racing the user", () => {
   it("closes a reset question's dialog once, and a late end of it does not close the next one's", async () => {
     const events: boolean[] = [];
-    const questions = new PendingQuestions({ send: () => {}, prompt: () => {} });
+    const questions = new PendingQuestions({ send: () => {}, warn: () => {} });
     questions.subscribe((open) => events.push(open));
     let finishFirst!: () => void;
     questions.register({ tool: "ask_user", title: "Pick", form: "ask", present: () => new Promise((resolve) => { finishFirst = () => resolve({ text: "late", details: {}, wake: true }); }) });

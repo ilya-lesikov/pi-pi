@@ -1,5 +1,5 @@
 import { expect } from "vitest";
-import { ANSWER_SHOWN_TYPE, PendingQuestions } from "./ask/deferred.js";
+import { PendingQuestions } from "./ask/deferred.js";
 import { registerAskUser, registerConfirm } from "./ask/index.js";
 
 export type TextMatch = string | RegExp | ((value: string) => boolean);
@@ -245,17 +245,14 @@ export const EXPLAINED = { stopReason: "stop", content: [{ type: "text", text: "
  */
 export function questionTools() {
   const sent: Array<{ message: any; options: any }> = [];
-  const prompts: string[] = [];
+  const warnings: string[] = [];
   const waiters: Array<() => void> = [];
   const questions = new PendingQuestions({
     send: (message, options) => {
       sent.push({ message, options });
-      if (message.customType !== ANSWER_SHOWN_TYPE) waiters.shift()?.();
-    },
-    prompt: (text) => {
-      prompts.push(text);
       waiters.shift()?.();
     },
+    warn: (text) => warnings.push(text),
   });
   const registered = new Map<string, any>();
   const renderers = new Map<string, any>();
@@ -267,7 +264,6 @@ export function questionTools() {
     const result = await tool.execute("id", tool.prepareArguments ? tool.prepareArguments(params) : params, undefined, undefined, ctx);
     if ((result.details?.status ?? result.details?.decision) !== "registered") return result;
     const before = sent.length;
-    const promptsBefore = prompts.length;
     const delivered = new Promise<void>((resolve) => waiters.push(resolve));
     const turnCtx = { ...ctx, signal: options.signal };
     await questions.turnEnded(turnCtx, EXPLAINED);
@@ -280,9 +276,7 @@ export function questionTools() {
       return null;
     }
     const { message, options: delivery } = sent.at(-1)!;
-    // An answer that starts a run of its own goes out as a prompt, beside the message that shows it.
-    if (prompts.length > promptsBefore) return { content: [{ type: "text", text: prompts.at(-1)! }], details: message.details, delivery: { prompt: true }, registration: result };
     return { content: [{ type: "text", text: message.content }], details: message.details, delivery, registration: result };
   };
-  return { run, questions, registered, renderers, sent, prompts };
+  return { run, questions, registered, renderers, sent, warnings };
 }

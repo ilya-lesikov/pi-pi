@@ -4,7 +4,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { bbForms, encodeQuestions, type FormAnswer, type FormValue } from "../bb-forms.js";
 import { detectHost, fitLine } from "../host.js";
 import { askQuestion, formatOptionList, formatResponse, isCancel, isNavigate, normalizeOptions, reviewAnswers, type AskResponse, type CancelReason, type QuestionOption } from "./ui.js";
-import { ANSWER_SHOWN_TYPE, ANSWER_TYPE, NOT_SHOWN_AFTER_RUN, questionTitle, type Answer, type PendingQuestions } from "./deferred.js";
+import { ANSWER_TYPE, NOT_SHOWN_AFTER_RUN, questionTitle, type Answer, type PendingQuestions } from "./deferred.js";
 import { renderConfirmOutcome } from "./confirm.js";
 
 export { askUser, isCancel, type AskCancel, type AskResponse, type CancelReason, type QuestionOption } from "./ui.js";
@@ -157,7 +157,6 @@ export function registerAskUser(pi: ExtensionAPI, questions: PendingQuestions): 
     return undefined;
   };
   pi.registerMessageRenderer?.(ANSWER_TYPE, renderAnswer);
-  pi.registerMessageRenderer?.(ANSWER_SHOWN_TYPE, renderAnswer);
   pi.registerTool({
     name: "ask_user",
     label: "Ask User",

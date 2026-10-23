@@ -185,11 +185,25 @@ describe.skipIf(!existsSync(PI))("pi-pi over pi's RPC mode", { timeout: 60_000 }
     const prompts = readFileSync(systemLog, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string);
     expect(prompts.length).toBeGreaterThanOrEqual(4);
     for (const prompt of prompts) expect(prompt).toContain("<request_phases>");
-    // The chat shows the answer once; the model reads it once, as the prompt.
-    const shown = run.events.filter((event) => event.type === "message_start" && event.message?.customType === "pp-answer-shown");
-    expect(shown).toHaveLength(1);
+    // The answer is one message, which started the run.
+    const answers = run.events.filter((event) => event.type === "message_start" && event.message?.customType === "pp-answer");
+    expect(answers).toHaveLength(1);
+    expect(answers[0].message.display).toBe(true);
     const last = run.modelSaw().at(-1)!;
     expect(JSON.stringify(last).split("User confirmed: yes.").length - 1).toBe(1);
+    await run.close();
+  });
+
+  it("keeps pi-pi's system prompt on every request of a run started by a custom message", async () => {
+    const systemLog = join(mkdtempSync(join(tmpdir(), "pp-rpc-system-")), "system.log");
+    const run = start([{ text: "hi" }, { tool: "bash", args: { command: "echo one" } }, { tool: "bash", args: { command: "echo two" } }, { text: "done" }], () => undefined, { PP_FAKE_SYSTEM_LOG: systemLog });
+    run.send({ type: "prompt", message: "go" });
+    await settled(run);
+    run.send({ type: "prompt", message: "/pp-fake-wake" });
+    await run.waitFor((event) => event.type === "agent_settled" && run.events.filter((e) => e.type === "agent_settled").length >= 2);
+    const prompts = readFileSync(systemLog, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string);
+    expect(prompts).toHaveLength(4);
+    for (const prompt of prompts) expect(prompt).toContain("<request_phases>");
     await run.close();
   });
 
