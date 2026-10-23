@@ -68,7 +68,8 @@ describe("references and labels", () => {
   it("lists only the role models pinned to an exact provider/model", () => {
     const config = getDefaultConfig();
     config.agents.main.model = "zai/glm-5.3";
-    expect(pinnedRoleSpecs(config)).toEqual(["zai/glm-5.3"]);
+    config.agents.quick.model = "zai/glm-5.3-air";
+    expect(pinnedRoleSpecs(config)).toEqual(["zai/glm-5.3", "zai/glm-5.3-air"]);
     expect(pinnedRoleSpecs(null)).toEqual([]);
     expect(pinnedRoleSpecs({} as any)).toEqual([]);
   });

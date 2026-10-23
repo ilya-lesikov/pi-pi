@@ -816,6 +816,7 @@ async function showAgentsSettings(orchestrator: Orchestrator, ctx: any): Promise
     const config = orchestrator.config.agents;
     const options: OptionInput[] = [
       opt("Main", `${refLabel(config.main.model)} · ${thinkingLabel(config.main.thinking)} ${routeSummary(config.main.model)}`),
+      opt("Quick", `${refLabel(config.quick.model)} · ${thinkingLabel(config.quick.thinking)} ${routeSummary(config.quick.model)}`),
       ...SIMPLE_ROLES.map(({ role, label }) => {
         const current = config.subagents.simple[role];
         return opt(label, `${refLabel(current.model)} · ${thinkingLabel(current.thinking)} ${routeSummary(current.model)}`);
@@ -832,6 +833,10 @@ async function showAgentsSettings(orchestrator: Orchestrator, ctx: any): Promise
     if (!choice || choice === BACK) return;
     if (choice === "Main") {
       await showAgentEditor(orchestrator, ctx, ["agents", "main"], "Main", () => orchestrator.config.agents.main);
+      continue;
+    }
+    if (choice === "Quick") {
+      await showAgentEditor(orchestrator, ctx, ["agents", "quick"], "Quick", () => orchestrator.config.agents.quick);
       continue;
     }
     const simple = SIMPLE_ROLES.find((item) => item.label === choice);

@@ -288,6 +288,12 @@ describe("/pp › Settings › Agents", () => {
     expect(orchestrator.registerAgents).toHaveBeenCalledWith(true);
   });
 
+  it("sets the quick agent's thinking for the project", async () => {
+    script("Settings", "Agents", "Quick", /^Thinking:/, /^Low/, "Set for project", "Back", "Back", "Back", "Close");
+    await run();
+    expect(project().agents.quick.thinking).toBe("low");
+  });
+
   it("pins the explore agent to a concrete model", async () => {
     ctx.modelRegistry = { getAvailable: () => [{ provider: "zai", id: "glm-5" }], find: () => ({ contextWindow: 128_000, input: ["text"], reasoning: true }) };
     script(

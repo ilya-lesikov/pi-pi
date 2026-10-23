@@ -149,6 +149,7 @@ export async function runDoctor(orchestrator: Orchestrator, ctx: any, options: D
     add("pass", `${availableSpecs.size} models available`);
     const roles: Array<{ label: string; model: string }> = [
       { label: "agents.main", model: config.agents.main.model },
+      { label: "agents.quick", model: config.agents.quick.model },
       { label: "agents.subagents.simple.explore", model: config.agents.subagents.simple.explore.model },
       { label: "agents.subagents.simple.librarian", model: config.agents.subagents.simple.librarian.model },
       { label: "agents.subagents.simple.task", model: config.agents.subagents.simple.task.model },

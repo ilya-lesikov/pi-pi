@@ -110,6 +110,7 @@ describe("/pp session control panel", () => {
     const rows = askUser.mock.calls[2][1].options;
     const options = rows.map((option: any) => option.title);
     expect(options).toContain("Main");
+    expect(options).toContain("Quick");
     expect(options).toContain("Explore");
     expect(options).toContain("Librarian");
     expect(options).toContain("Task");
@@ -119,6 +120,7 @@ describe("/pp session control panel", () => {
     expect(options.some((title: string) => title.startsWith("Max concurrent subagents:"))).toBe(true);
     // Rows name the slot a role runs on, not a provider-bound spec.
     expect(rows.find((row: any) => row.title === "Main").description).toContain("Claude Opus");
+    expect(rows.find((row: any) => row.title === "Quick").description).toContain("Claude Haiku");
     expect(rows.find((row: any) => row.title === "Explore").description).toContain("GPT Luna");
     expect(rows.find((row: any) => row.title === "Advisors").description).toContain("GPT Astra Pro, Claude Fable");
   });

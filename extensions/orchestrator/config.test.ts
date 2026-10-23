@@ -53,6 +53,13 @@ describe("validateConfig", () => {
     );
   });
 
+  it("throws for an empty quick agent model string, and defaults quick to the fast Claude slot", () => {
+    expect(() => validateConfig({ agents: { quick: { model: "", thinking: "off" } } })).toThrow(
+      "config.agents.quick.model must be a non-empty string",
+    );
+    expect(getDefaultConfig().agents.quick).toEqual({ model: "claude/haiku", thinking: "off" });
+  });
+
   it("throws for an invalid logLevel and tracing value", () => {
     expect(() => validateConfig({ general: { logLevel: "loud" } })).toThrow("config.general.logLevel");
     expect(() => validateConfig({ general: { tracing: "yes" } as any })).toThrow("config.general.tracing");
@@ -296,6 +303,7 @@ describe("loadConfig", () => {
       JSON.stringify({
         agents: {
           main: { model: "custom/main", thinking: "low" },
+          quick: { model: "custom/quick", thinking: "off" },
           subagents: {
             simple: { explore: { model: "custom/explore", thinking: "medium" } },
             pools: { advisors: [{ enabled: true, model: "custom/advisor", thinking: "high" }] },
@@ -309,6 +317,7 @@ describe("loadConfig", () => {
     const config = loadConfig(cwd, "/nonexistent/global/config.json");
 
     expect(config.agents.main).toEqual({ model: "custom/main", thinking: "low" });
+    expect(config.agents.quick).toEqual({ model: "custom/quick", thinking: "off" });
     expect(config.agents.subagents.simple.explore).toEqual({ model: "custom/explore", thinking: "medium" });
     expect(config.agents.subagents.simple.task.model).toBe("claude/opus");
     expect(config.agents.subagents.pools.advisors).toEqual([{ enabled: true, model: "custom/advisor", thinking: "high" }]);

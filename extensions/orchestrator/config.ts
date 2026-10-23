@@ -184,6 +184,8 @@ export interface PiPiConfig {
   models: ModelsConfig;
   agents: {
     main: AgentConfig;
+    /** One-shot text in, text out for callers outside a session (`pi -p --pp-agent quick`), such as bb's thread titles. */
+    quick: AgentConfig;
     maxConcurrentSubagents: number;
     subagents: {
       simple: Record<SimpleSubagentRole, AgentConfig>;
@@ -288,6 +290,7 @@ const DEFAULT_CONFIG: PiPiConfig = {
   },
   agents: {
     main: { model: "claude/opus", thinking: "high" },
+    quick: { model: "claude/haiku", thinking: "off" },
     maxConcurrentSubagents: 7,
     subagents: {
       simple: {
@@ -602,6 +605,10 @@ export function validateConfig(config: Record<string, any>): void {
       validateAgentPartial(agents.main, "config.agents.main");
     }
 
+    if (agents.quick !== undefined) {
+      validateAgentPartial(agents.quick, "config.agents.quick");
+    }
+
     if (agents.subagents !== undefined) {
       const subagents = requireObject(agents.subagents, "config.agents.subagents");
 
@@ -711,6 +718,7 @@ export function validateMergedConfig(config: Record<string, any>): void {
   ensureMaxConcurrentSubagents(typed.agents?.maxConcurrentSubagents);
 
   ensureMergedAgent(typed.agents.main, "config.agents.main");
+  ensureMergedAgent(typed.agents.quick, "config.agents.quick");
 
   for (const role of SIMPLE_SUBAGENT_ROLES) {
     ensureMergedAgent(typed.agents.subagents.simple[role], `config.agents.subagents.simple.${role}`);

@@ -158,6 +158,7 @@ export function isSlotRef(ref: string): boolean {
 
 interface RoleModels {
   main: { model: string };
+  quick?: { model: string };
   subagents: { simple: Record<string, { model: string }>; pools: Record<string, Array<{ model: string }>> };
 }
 
@@ -167,6 +168,7 @@ export function pinnedRoleSpecs(config: { agents?: RoleModels } | null | undefin
   if (!agents) return [];
   const refs = [
     agents.main.model,
+    ...(agents.quick ? [agents.quick.model] : []),
     ...Object.values(agents.subagents.simple).map((agent) => agent.model),
     ...Object.values(agents.subagents.pools).flatMap((pool) => pool.map((entry) => entry.model)),
   ];

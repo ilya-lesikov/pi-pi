@@ -93,6 +93,7 @@ describe("runDoctor", () => {
       expect(text).toContain("2 models available");
       expect(text).toContain("agents.subagents.simple.explore: gpt/luna → openai-codex/gpt-6-luna");
       expect(text).toMatch(/✗ agents\.main: claude\/opus has nothing to run on — .*Claude subscription: no credentials/);
+      expect(text).toMatch(/✗ agents\.quick: claude\/haiku has nothing to run on — .*Claude subscription: no credentials/);
       expect(text).toContain("pools.advisors[0]: gpt/astra:pro → openai-codex/gpt-6-astra (pro unavailable; base model)");
     } finally {
       setCatalog([]);
