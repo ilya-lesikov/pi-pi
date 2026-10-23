@@ -74,7 +74,7 @@ TARBALL="$(ls "$WORK"/*.tgz)"
 echo "▶ installing the package as bb does, and checking it"
 npm install --prefix "$WORK/install" "$TARBALL" --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund >/dev/null
 INSTALLED="$WORK/install/node_modules/${NAME}"
-for file in dist/app.js dist/app.meta.json dist/app.css dist/server.js dist/server.meta.json server.ts state.ts forms.ts; do
+for file in dist/app.js dist/app.meta.json dist/app.css dist/server.js dist/server.meta.json server.ts state.ts forms.ts quick-agent.ts; do
   if [ ! -f "$INSTALLED/$file" ]; then
     echo "ERROR: the package is missing ${file}." >&2
     exit 1

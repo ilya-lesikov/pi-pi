@@ -17,7 +17,8 @@
     "dist/",
     "server.ts",
     "state.ts",
-    "forms.ts"
+    "forms.ts",
+    "quick-agent.ts"
   ],
   "publishConfig": {
     "access": "public"

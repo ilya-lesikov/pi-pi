@@ -1,10 +1,13 @@
 // pi-pi's bb plugin backend: reads the state file pi-pi writes into a thread's
 // storage directory and drops worker commands next to it. Both go through
 // bb's file API on the machine that owns the thread, so remote machines work too.
+// The quick agent's AI service is the exception: it runs pi on the machine of
+// bb's server.
 import { randomUUID } from "node:crypto";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { FORM_VERSION, RENDERER_ID, type FormSpec, type FormValue } from "./forms";
+import { createQuickAgent, PI_PI_PACKAGE } from "./quick-agent";
 import type { BbCommand, BbState } from "./state";
 
 const threadInput = z.object({ threadId: z.string().min(1) });
@@ -137,6 +140,27 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }
     return { id: command.id };
   };
+
+  const settings = bb.settings.define({
+    piCommand: { type: "string", label: "pi command", description: "How bb's server starts pi for the quick agent (thread titles, commit messages)", default: "pi" },
+    piPiPath: { type: "string", label: "pi-pi directory", description: `Where ${PI_PI_PACKAGE} is installed; empty finds it with \`pi list\`` },
+  });
+  const quick = createQuickAgent({ settings: () => settings.get(), warn: (message) => bb.log.warn(message) });
+  settings.onChange(() => quick.reset());
+  bb.experimental_aiServices.register({
+    id: "pi-pi",
+    displayName: "pi-pi quick agent",
+    complete: (prompt, { signal }) => quick.complete(prompt, signal),
+    status: () => quick.status(),
+  });
+  bb.background.service("quick-agent", {
+    start: (signal) => new Promise<void>((resolve) => {
+      signal.addEventListener("abort", () => {
+        quick.stopAll();
+        resolve();
+      }, { once: true });
+    }),
+  });
 
   const forms = new Map<string, LiveForm>();
   const settle = (form: LiveForm, settled: Settled) => {
