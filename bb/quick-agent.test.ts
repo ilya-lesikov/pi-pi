@@ -176,8 +176,24 @@ describe("the quick agent's AI service", () => {
     await expect(quick.complete("three", new AbortController().signal)).rejects.toThrow("shutting down");
     await stopping;
     const run = entries().find((entry) => entry.kind === "run");
-    expect(alive(run.pid) || alive(run.grandchild)).toBe(false);
+    // Dead once the SIGKILL lands; a moment for the kernel to reap what it hit.
+    await expect.poll(() => alive(run.pid) || alive(run.grandchild), { timeout: 300 }).toBe(false);
     expect(entries().filter((entry) => entry.kind === "run")).toHaveLength(1);
+  });
+
+  it("waits out a kill already under way when the plugin stops", async () => {
+    process.env.FAKE_MODE = "hang";
+    const quick = agent();
+    const controller = new AbortController();
+    const pending = quick.complete("x", controller.signal);
+    await expect.poll(() => entries().find((entry) => entry.kind === "run"), { timeout: 5000 }).toBeTruthy();
+    const run = entries().find((entry) => entry.kind === "run");
+    controller.abort(new Error("Timed out"));
+    await expect(pending).rejects.toThrow("Timed out");
+    await expect.poll(() => alive(run.pid), { timeout: 5000 }).toBe(false);
+    expect(alive(run.grandchild)).toBe(true);
+    await quick.stopAll();
+    await expect.poll(() => alive(run.grandchild), { timeout: 300 }).toBe(false);
   });
 
   it("checks again after pi fails, but not after bb gives up waiting", async () => {

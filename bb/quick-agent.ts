@@ -38,6 +38,13 @@ export function createQuickAgent(options: QuickAgentOptions) {
   const maxConcurrent = options.maxConcurrent ?? 3;
   const ceilingMs = options.ceilingMs ?? 60_000;
   const children = new Set<ChildProcess>();
+  // Kills whose SIGKILL is still to come, which outlive the child they were for.
+  const killing = new Set<Promise<void>>();
+  const stop = (child: ChildProcess) => {
+    const done = kill(child);
+    killing.add(done);
+    void done.then(() => killing.delete(done));
+  };
   let located: { key: string; path: Promise<string> } | null = null;
   let checked: { at: number; status: Promise<QuickStatus> } | null = null;
   let running = 0;
@@ -61,7 +68,7 @@ export function createQuickAgent(options: QuickAgentOptions) {
         clearTimeout(ceiling);
         signal?.removeEventListener("abort", onAbort);
         if (error) {
-          kill(child);
+          stop(child);
           reject(error);
         } else resolve(result!);
       };
@@ -204,21 +211,20 @@ export function createQuickAgent(options: QuickAgentOptions) {
       checked = null;
     },
 
-    /** Refuse new runs, drop the queued ones and kill the rest, for the plugin's shutdown; settles once the kill has had its grace. */
+    /** Refuse new runs, drop the queued ones and kill the rest, for the plugin's shutdown; settles once every kill is through. */
     async stopAll(): Promise<void> {
       stopped = true;
       for (const entry of [...waiting]) entry.drop(stoppedError());
-      if (children.size === 0) return;
-      for (const child of children) kill(child);
-      await new Promise((resolve) => setTimeout(resolve, KILL_GRACE_MS + 100));
+      for (const child of children) stop(child);
+      await Promise.all(killing);
     },
   };
 }
 
 // The whole group, and SIGKILL after the grace whether or not pi itself is
 // gone: what it started may outlive it.
-function kill(child: ChildProcess): void {
-  if (child.pid === undefined) return;
+function kill(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined) return Promise.resolve();
   const signal = (name: NodeJS.Signals) => {
     try {
       if (process.platform === "win32") child.kill(name);
@@ -226,7 +232,10 @@ function kill(child: ChildProcess): void {
     } catch {}
   };
   signal("SIGTERM");
-  setTimeout(() => signal("SIGKILL"), KILL_GRACE_MS).unref();
+  return new Promise((resolve) => setTimeout(() => {
+    signal("SIGKILL");
+    resolve();
+  }, KILL_GRACE_MS).unref());
 }
 
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
