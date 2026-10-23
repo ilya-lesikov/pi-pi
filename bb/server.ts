@@ -158,10 +158,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   } else bb.log.warn("this bb has no AI services; the quick agent cannot write its thread titles");
   bb.background.service("quick-agent", {
     start: (signal) => new Promise<void>((resolve) => {
-      signal.addEventListener("abort", () => {
-        quick.stopAll();
-        resolve();
-      }, { once: true });
+      signal.addEventListener("abort", () => void quick.stopAll().then(resolve), { once: true });
     }),
   });
 

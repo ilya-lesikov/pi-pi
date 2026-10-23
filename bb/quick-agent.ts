@@ -184,6 +184,7 @@ export function createQuickAgent(options: QuickAgentOptions) {
           // An empty directory: pi-pi reads no project's config, and what it writes there goes with it.
           dir = await mkdtemp(join(tmpdir(), "pi-pi-quick-"));
           const result = await run(command, args, { input: prompt, cwd: dir, signal, timeoutMs: ceilingMs });
+          if (stopped) throw stoppedError();
           const answer = result.stdout.trim();
           if (result.code === 0 && answer) return answer;
           throw result.code === 0 ? new Error("pi returned no answer") : failure(result);
@@ -192,8 +193,8 @@ export function createQuickAgent(options: QuickAgentOptions) {
           if (dir) await rm(dir, { recursive: true, force: true }).catch((error) => options.warn(`could not remove ${dir}: ${error instanceof Error ? error.message : String(error)}`));
         }
       } catch (error) {
-        // What made this fail may be what the status says is fine.
-        checked = null;
+        // What made pi fail may be what the status says is fine; bb giving up or a shutdown says nothing about it.
+        if (!signal.aborted && !stopped) checked = null;
         throw error;
       }
     },
@@ -203,11 +204,13 @@ export function createQuickAgent(options: QuickAgentOptions) {
       checked = null;
     },
 
-    /** Refuse new runs, drop the queued ones and kill the rest, for the plugin's shutdown. */
-    stopAll(): void {
+    /** Refuse new runs, drop the queued ones and kill the rest, for the plugin's shutdown; settles once the kill has had its grace. */
+    async stopAll(): Promise<void> {
       stopped = true;
       for (const entry of [...waiting]) entry.drop(stoppedError());
+      if (children.size === 0) return;
       for (const child of children) kill(child);
+      await new Promise((resolve) => setTimeout(resolve, KILL_GRACE_MS + 100));
     },
   };
 }

@@ -170,27 +170,38 @@ describe("the quick agent's AI service", () => {
     await expect.poll(() => entries().find((entry) => entry.kind === "run"), { timeout: 5000 }).toBeTruthy();
     const queued = quick.complete("two", new AbortController().signal);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    quick.stopAll();
+    const stopping = quick.stopAll();
     await expect(queued).rejects.toThrow("shutting down");
-    await expect(running).rejects.toThrow();
+    await expect(running).rejects.toThrow("shutting down");
     await expect(quick.complete("three", new AbortController().signal)).rejects.toThrow("shutting down");
+    await stopping;
     const run = entries().find((entry) => entry.kind === "run");
-    await expect.poll(() => alive(run.pid) || alive(run.grandchild), { timeout: 5000 }).toBe(false);
+    expect(alive(run.pid) || alive(run.grandchild)).toBe(false);
     expect(entries().filter((entry) => entry.kind === "run")).toHaveLength(1);
   });
 
-  it("checks again after a request fails, and survives a reset while it checks", async () => {
+  it("checks again after pi fails, but not after bb gives up waiting", async () => {
+    process.env.FAKE_MODE = "slow";
     const quick = agent();
     expect(await quick.status()).toEqual({ ready: true });
     const controller = new AbortController();
-    controller.abort();
-    await expect(quick.complete("x", controller.signal)).rejects.toThrow();
+    const abandoned = quick.complete("x", controller.signal);
+    setTimeout(() => controller.abort(new Error("Timed out")), 100);
+    await expect(abandoned).rejects.toThrow("Timed out");
+    expect(await quick.status()).toEqual({ ready: true });
+    expect(entries().filter((entry) => entry.kind === "check")).toHaveLength(1);
     process.env.FAKE_MODE = "fail";
     await expect(quick.complete("x", new AbortController().signal)).rejects.toThrow("not usable");
-    const pending = quick.status();
-    quick.reset();
-    expect(await pending).toEqual({ ready: true });
+    expect(await quick.status()).toEqual({ ready: true });
     expect(entries().filter((entry) => entry.kind === "check")).toHaveLength(2);
+  });
+
+  it("survives a reset while a cached check is still running", async () => {
+    const quick = agent();
+    const first = quick.status();
+    const second = quick.status();
+    quick.reset();
+    expect(await Promise.all([first, second])).toEqual([{ ready: true }, { ready: true }]);
   });
 
   it("is ready once pi-pi can run the quick agent, and remembers it", async () => {

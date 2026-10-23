@@ -241,7 +241,7 @@ describe("migration from the provider-tier schema", () => {
     const { config, changed } = migrateConfigLayer({
       flant: { enabled: false, subscription: false, copilotEnabled: true, autoRateLimitFallback: false, switchBackIntervalMinutes: 20, cacheTTLDays: 7 },
       providers: { copilot: { enabled: false } },
-      agents: { main: { model: "pp-flant-anthropic-sub/sub/claude-opus-5", thinking: "high" } },
+      agents: { main: { model: "pp-flant-anthropic-sub/sub/claude-opus-5", thinking: "high" }, quick: { model: "pp-flant-anthropic/claude-haiku-latest", thinking: "off" } },
     });
     expect(changed).toBe(true);
     expect(config.flant).toBeUndefined();
@@ -252,6 +252,7 @@ describe("migration from the provider-tier schema", () => {
       fallback: { auto: false, retryAfterMinutes: 20 },
     });
     expect(config.agents.main.model).toBe("claude/opus");
+    expect(config.agents.quick.model).toBe("claude/haiku");
     expect(migrateConfigLayer(config).changed).toBe(false);
   });
 
