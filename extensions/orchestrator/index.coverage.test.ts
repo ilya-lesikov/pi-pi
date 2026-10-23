@@ -43,7 +43,7 @@ import initExtension from "./index.js";
 const ORCHESTRATOR_KEY = Symbol.for("pi-pi:orchestrator-initialized");
 
 function makePi(): any {
-  return { registerCommand: vi.fn(), on: vi.fn(), events: { on: vi.fn(), emit: vi.fn() } };
+  return { registerCommand: vi.fn(), registerFlag: vi.fn(), on: vi.fn(), events: { on: vi.fn(), emit: vi.fn() } };
 }
 
 let cwd: string;
@@ -101,6 +101,22 @@ describe("extension factory", () => {
     writeFileSync(join(cwd, ".pp", "config.json"), "{ not json");
     initExtension(makePi());
     expect(mocks.initFlantSync.mock.calls[1][2]).toEqual([]);
+  });
+
+  it("registers only the quick agent when pi is started with --pp-agent", () => {
+    const argv = process.argv;
+    process.argv = [argv[0]!, argv[1]!, "-p", "--pp-agent", "quick"];
+    try {
+      const pi = makePi();
+      initExtension(pi);
+      expect(pi.registerFlag).toHaveBeenCalledWith("pp-agent", expect.objectContaining({ type: "string" }));
+      expect(mocks.registerEventHandlers).not.toHaveBeenCalled();
+      expect(mocks.migrateConfigFile).not.toHaveBeenCalled();
+      expect(pi.registerCommand).not.toHaveBeenCalled();
+      expect(pi.on).toHaveBeenCalledWith("session_start", expect.any(Function));
+    } finally {
+      process.argv = argv;
+    }
   });
 
   it("opens the control panel from /pp, remembering the command's context", async () => {

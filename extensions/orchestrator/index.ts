@@ -9,11 +9,20 @@ import { join } from "node:path";
 import { GLOBAL_CONFIG_PATH, mergeConfigLayers, migrateConfigFile, readRawConfig } from "./config.js";
 import { getLogger } from "./log.js";
 import { suppressPierreThemeSpam } from "./suppress-pierre-theme-spam.js";
+import { AGENT_CHECK_FLAG, AGENT_FLAG, cliAgentRequest } from "./cli-model.js";
+import { registerQuickAgent } from "./quick-agent.js";
 
 const ORCHESTRATOR_KEY = Symbol.for("pi-pi:orchestrator-initialized");
 
 export default function (pi: ExtensionAPI) {
   suppressPierreThemeSpam();
+  pi.registerFlag(AGENT_FLAG, { type: "string", description: "Answer one prompt (stdin or argument) as a pi-pi agent and exit; print mode only. Supported: quick" });
+  pi.registerFlag(AGENT_CHECK_FLAG, { type: "boolean", description: `With --${AGENT_FLAG}: print the model the agent would run on and exit, without a request` });
+  const agent = cliAgentRequest();
+  if (agent !== null) {
+    registerQuickAgent(pi, agent.role, agent.check);
+    return;
+  }
   // The host re-runs this factory for every root session (startup and each
   // /new, /resume or fork), so everything below must be safe to repeat.
   const firstActivation = !(globalThis as any)[ORCHESTRATOR_KEY];

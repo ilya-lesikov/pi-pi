@@ -35,6 +35,7 @@ function makePi(): any {
     getAllTools: vi.fn(() => []),
     registerTool: vi.fn(),
     registerCommand: vi.fn(),
+    registerFlag: vi.fn(),
     registerProvider: vi.fn(),
     unregisterProvider: vi.fn(),
     sendUserMessage: vi.fn(),

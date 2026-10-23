@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cliModelRequest } from "./cli-model.js";
+import { cliAgentRequest, cliModelRequest } from "./cli-model.js";
 import { Orchestrator } from "./orchestrator.js";
 import { getDefaultConfig, normalizeConfigDurations } from "./config.js";
 
@@ -8,6 +8,15 @@ describe("cliModelRequest", () => {
     expect(cliModelRequest(["--mode", "rpc", "--model", "sub/claude-opus-4-5", "--thinking", "high"])).toEqual({ model: "sub/claude-opus-4-5", provider: undefined, thinking: "high" });
     expect(cliModelRequest(["--provider", "github-copilot", "--model", "claude-opus-4.5"])).toEqual({ model: "claude-opus-4.5", provider: "github-copilot", thinking: undefined });
     expect(cliModelRequest(["--mode", "rpc", "--no-session"])).toBeNull();
+  });
+});
+
+describe("cliAgentRequest", () => {
+  it("reads --pp-agent in either spelling, and an empty role when none follows", () => {
+    expect(cliAgentRequest(["-p", "--pp-agent", "quick", "--no-session"])).toEqual({ role: "quick", check: false });
+    expect(cliAgentRequest(["-p", "--pp-agent=quick", "--pp-agent-check"])).toEqual({ role: "quick", check: true });
+    expect(cliAgentRequest(["-p", "--pp-agent", "--no-session"])).toEqual({ role: "", check: false });
+    expect(cliAgentRequest(["-p", "--no-session", "hello"])).toBeNull();
   });
 });
 
