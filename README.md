@@ -134,7 +134,7 @@ bb plugin install npm:@ilya-lesikov/bb-plugin-pi-pi
 
 `bb plugin outdated` and `bb plugin update pi-pi` pick up new releases. To run it from a checkout instead, for development: `cd bb && npm install && bb plugin build . && bb plugin install .`.
 
-To release it, bump `version` in `bb/package.json`, commit, and run `npm run release:bb-plugin` (`-- --dry-run` to stop short of publishing). It builds the committed plugin from a fresh clone, installs the packed package the way bb does and checks it, publishes it, and tags the commit `bb-plugin-vX.Y.Z`; then push the commit and the tag.
+`npm run release` releases it together with pi-pi whenever `bb/` changed (see [Releasing](#releasing)). To release the plugin alone, bump `version` in `bb/package.json`, commit, and run `npm run release:bb-plugin` (`-- --dry-run` to stop short of publishing). It builds the committed plugin from a fresh clone, installs the packed package the way bb does and checks it, publishes it, and tags the commit `bb-plugin-vX.Y.Z`; then push the commit and the tag.
 
 Under bb, pi-pi writes the list and its workers to `pi-pi/state.json` in the thread's storage directory (`$BB_THREAD_STORAGE`), and the plugin's buttons come back as files in `pi-pi/commands/` next to it, which pi-pi runs within half a second. bb stops pi when you press Stop and a while after a run ends, and starts it again with your next message; while pi is not running the status line says so, the task list stops showing work in progress, workers show as stopped, and their buttons go away. When pi stops updating the file without ending, the status line says it is not responding.
 
@@ -176,3 +176,9 @@ A model pi is started with (`--model`, `--provider`, `--thinking`, as apps like 
 A whole family can be replaced by another provider's models, for example every Claude slot served by a cheaper model from a provider pi already has credentials for. It still reads as "Claude Opus · override zai/glm-5.3" everywhere; an overridden family does not fall back to another provider.
 
 All of this is under `/pp → Settings → Providers` and `Models`, scoped globally or per project; `Explain routing` shows what each slot runs on and why.
+
+## Releasing
+
+`npm run release -- minor` (or `patch`, `major`) releases pi-pi and, when `bb/` changed since the last `bb-plugin-v*` tag, the bb plugin, both bumped by that level. From a clean `main` that has everything in `origin/main`, logged in to npm, it runs `npm run test:all`, commits the bumps and tags them `vX.Y.Z` and `bb-plugin-vX.Y.Z`, builds and checks the plugin, publishes both to npm, and pushes `main` with those tags. `npm run release:dry -- minor` does the same in a throwaway clone and stops before publishing and pushing.
+
+When it stops before anything reached npm, it prints how to undo the bump. When it stops after pi-pi was published, finish by hand: `npm run release:bb-plugin` if the plugin was bumped and is not on npm yet, then `git push --atomic origin main vX.Y.Z bb-plugin-vX.Y.Z`.
