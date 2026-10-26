@@ -66,6 +66,7 @@ if [ "$PLUGIN" = 1 ]; then
   if git rev-parse -q --verify "refs/tags/bb-plugin-v${PLUGIN_VERSION}" >/dev/null; then
     fail "tag bb-plugin-v${PLUGIN_VERSION} already exists."
   fi
+  [ -z "$(npm view "@ilya-lesikov/bb-plugin-pi-pi@${PLUGIN_VERSION}" version 2>/dev/null)" ] || fail "the bb plugin ${PLUGIN_VERSION} is already on npm."
 fi
 
 echo "▶ running the tests"
@@ -110,7 +111,7 @@ fi
 
 echo "▶ publishing @ilya-lesikov/pi-pi@${VERSION}"
 # A failed publish may still have reached the registry.
-trap 'echo "npm publish failed: if \`npm view @ilya-lesikov/pi-pi@${VERSION}\` shows nothing, undo with: ${UNDO}; otherwise finish by hand (see the README)" >&2' ERR
+trap 'echo "npm publish failed: once \`npm view @ilya-lesikov/pi-pi@${VERSION}\` succeeds and lists no such version, undo with: ${UNDO}; otherwise finish by hand (see the README)" >&2' ERR
 npm publish
 trap 'echo "release stopped after pi-pi ${VERSION} went to npm: finish the remaining steps by hand (see the README)" >&2' ERR
 if [ "$PLUGIN" = 1 ]; then
