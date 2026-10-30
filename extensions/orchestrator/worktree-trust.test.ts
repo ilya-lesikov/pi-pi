@@ -40,7 +40,38 @@ describe("registerWorktreeTrust", () => {
   });
 
   it("takes a decision saved above the main checkout, as pi does", () => {
-    expect(decide(worktree, { [join(root, "main")]: true })).toBe("yes");
+    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), "pp-worktree-trust-elsewhere-")));
+    try {
+      const far = join(elsewhere, "wt");
+      git(main, "worktree", "add", "-q", "--detach", far);
+      expect(decide(far, { [root]: true })).toBe("yes");
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("does not trust a folder that only claims to belong to the trusted repository", () => {
+    const forged = join(root, "forged");
+    mkdirSync(forged);
+    writeFileSync(join(forged, ".git"), `gitdir: ${join(main, ".git")}\n`);
+    expect(decide(forged, { [main]: true })).toBe("undecided");
+    // Pointing at the real worktree's record fails its link back.
+    writeFileSync(join(forged, ".git"), `gitdir: ${join(main, ".git", "worktrees", "wt")}\n`);
+    expect(decide(forged, { [main]: true })).toBe("undecided");
+  });
+
+  it("ignores GIT_DIR and friends in its own environment", () => {
+    const plain = join(root, "plain");
+    mkdirSync(plain);
+    const saved = process.env.GIT_DIR;
+    process.env.GIT_DIR = join(main, ".git", "worktrees", "wt");
+    try {
+      expect(decide(plain, { [main]: true })).toBe("undecided");
+      expect(decide(worktree, { [main]: true })).toBe("yes");
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+    }
   });
 
   it("leaves pi to decide when the main checkout is not trusted or is distrusted", () => {
