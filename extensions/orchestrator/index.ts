@@ -11,6 +11,7 @@ import { getLogger } from "./log.js";
 import { suppressPierreThemeSpam } from "./suppress-pierre-theme-spam.js";
 import { AGENT_CHECK_FLAG, AGENT_FLAG, cliAgentRequest } from "./cli-model.js";
 import { registerQuickAgent } from "./quick-agent.js";
+import { registerWorktreeTrust } from "./worktree-trust.js";
 
 const ORCHESTRATOR_KEY = Symbol.for("pi-pi:orchestrator-initialized");
 
@@ -18,6 +19,7 @@ export default function (pi: ExtensionAPI) {
   suppressPierreThemeSpam();
   pi.registerFlag(AGENT_FLAG, { type: "string", description: "Answer one prompt (stdin or argument) as a pi-pi agent and exit; print mode only. Supported: quick" });
   pi.registerFlag(AGENT_CHECK_FLAG, { type: "boolean", description: `With --${AGENT_FLAG}: print the model the agent would run on and exit, without a request` });
+  registerWorktreeTrust(pi);
   const agent = cliAgentRequest();
   if (agent !== null) {
     registerQuickAgent(pi, agent.role, agent.check);
