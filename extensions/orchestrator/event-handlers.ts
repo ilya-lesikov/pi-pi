@@ -26,7 +26,7 @@ import { checkDuplicateExtensions } from "./duplicate-extension-guard.js";
 import { ensureProvisionDirOnPath, ensureServerForFile, provisionEagerTools } from "./provision/session.js";
 import { installConsoleGuard } from "./console-guard.js";
 import { claimWorkerTakeover, clearAllPauses, demoteUnusableSubscription, handleMainAuthFailure, handleMainRateLimit, handleMainRefusal, handleSubagentAuthFailure, handleSubagentRateLimit, handleSubscriptionRouteOutage, isAuthError, isModelRefusal, isPolicyBlockError, isRateLimitError, retryHintMs, takeOverMainRateLimit, takeOverWorkerRateLimit, takenOverByFallback } from "./rate-limit-fallback.js";
-import { adjudicateCheckIn, adjudicateContinuation } from "./continuation-adjudicator.js";
+import { adjudicateCheckIn, adjudicateContinuation, runningChildThreads } from "./continuation-adjudicator.js";
 import { registerTasks } from "./tasks/index.js";
 import { registerBashGuard } from "./bash-guard.js";
 import { registerBbBridge } from "./bb-bridge.js";
@@ -952,7 +952,7 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
     const generation = orchestrator.continuationGeneration;
     const nudge = decision === "check-in"
       ? await adjudicateCheckIn(pi, ctx, orchestrator.lastContextMessages, message) && CONTINUE_CHECK_IN
-      : await adjudicateContinuation(pi, ctx, orchestrator.lastContextMessages, message) && CONTINUE_UNFINISHED;
+      : await adjudicateContinuation(pi, ctx, orchestrator.lastContextMessages, message, await runningChildThreads()) && CONTINUE_UNFINISHED;
     if (!nudge || generation !== orchestrator.continuationGeneration || orchestrator.continuationHalted) return;
     orchestrator.continuationCount++;
     resetRequestActivity(orchestrator);

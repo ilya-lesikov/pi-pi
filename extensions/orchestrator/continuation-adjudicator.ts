@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
 import { getLogger } from "./log.js";
@@ -11,6 +12,7 @@ const ADJUDICATION_QUESTION = [
   "YES if you stopped before the user's request was carried out and can continue on your own.",
   "NO if the request is done, if what remains needs the user's answer, approval or a decision, or if you are reporting a blocker.",
   "NO if the user's last message asked you something and this turn answered it: they have to react to your answer before you carry on, however much of their request is still undone.",
+  "NO if all that remains is waiting for something that arrives here on its own as a message, such as a child thread's report or a notification, and there is nothing else you can do meanwhile.",
 ].join("\n");
 
 // A turn that ends with a question stops the session dead, so the one thing
@@ -75,8 +77,11 @@ async function askOutOfBand(pi: ExtensionAPI, ctx: any, contextMessages: any[], 
  * failure answers no: a missed continuation costs a turn the user can ask for,
  * an unwarranted one restarts work they consider finished.
  */
-export async function adjudicateContinuation(pi: ExtensionAPI, ctx: any, contextMessages: any[], finalMessage: any): Promise<boolean> {
-  const answer = await askOutOfBand(pi, ctx, contextMessages, finalMessage, ADJUDICATION_QUESTION);
+export async function adjudicateContinuation(pi: ExtensionAPI, ctx: any, contextMessages: any[], finalMessage: any, runningChildren: string[] = []): Promise<boolean> {
+  const question = runningChildren.length === 0
+    ? ADJUDICATION_QUESTION
+    : `${ADJUDICATION_QUESTION}\nChild threads of yours still running, each reporting here as a message when it ends: ${runningChildren.join("; ")}.`;
+  const answer = await askOutOfBand(pi, ctx, contextMessages, finalMessage, question);
   return answer === undefined ? false : parseAdjudication(answer);
 }
 
@@ -87,4 +92,32 @@ export async function adjudicateContinuation(pi: ExtensionAPI, ctx: any, context
 export async function adjudicateCheckIn(pi: ExtensionAPI, ctx: any, contextMessages: any[], finalMessage: any): Promise<boolean> {
   const answer = await askOutOfBand(pi, ctx, contextMessages, finalMessage, CHECK_IN_QUESTION);
   return answer === undefined ? false : parseCheckInAdjudication(answer);
+}
+
+const RUNNING_THREAD_STATUSES = new Set(["active", "starting"]);
+
+/**
+ * The bb child threads of this session's thread that are still running, as
+ * "id (title)". A turn that only waits for them is done: bb delivers each
+ * one's outcome as a new message. Empty outside bb and on any failure.
+ */
+export function runningChildThreads(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  if (!env.BB_THREAD_ID) return Promise.resolve([]);
+  return new Promise((resolve) => {
+    execFile(env.BB_CLI || "bb", ["thread", "list", "--parent-thread", env.BB_THREAD_ID!, "--json"], { timeout: 5000, encoding: "utf8" }, (error, stdout) => {
+      if (error) {
+        getLogger().debug({ s: "continuation", err: error.message }, "listing child threads failed");
+        resolve([]);
+        return;
+      }
+      try {
+        const threads = JSON.parse(stdout);
+        resolve(Array.isArray(threads)
+          ? threads.filter((thread) => RUNNING_THREAD_STATUSES.has(thread?.status)).map((thread) => thread.title ? `${thread.id} (${thread.title})` : String(thread.id))
+          : []);
+      } catch {
+        resolve([]);
+      }
+    });
+  });
 }
