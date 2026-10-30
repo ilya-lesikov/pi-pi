@@ -186,6 +186,46 @@ describe("pause-based rate-limit fallback", () => {
     expect(pi.sendUserMessage).toHaveBeenCalled();
   });
 
+  // bb reports a run that ends on an error as failed and tells a parent thread
+  // so, while pi-pi resumes the request a moment later in a new run.
+  it("outside the terminal, switches inside the failed run and continues it there", async () => {
+    setCatalog([SUB, COPILOT_OPUS]);
+    const pi = makePi();
+    const orchestrator = makeOrchestrator(pi);
+    orchestrator.routedMainSpec = SUB;
+    orchestrator.switchModel = vi.fn(async () => true);
+    orchestrator.lastCtx = { isIdle: () => false };
+    const ctx = { ...ctxOn(SUB), mode: "rpc", signal: new AbortController().signal, isIdle: () => false };
+    await expect(handleMainRateLimit(orchestrator, ctx, SUB)).resolves.toBe(true);
+    expect(ctx.abort).not.toHaveBeenCalled();
+    expect(orchestrator.switchModel).toHaveBeenCalledWith(ctx, COPILOT_OPUS, expect.any(String));
+    expect(orchestrator.pendingModelSwitches).toEqual([]);
+    expect(pi.sendUserMessage).toHaveBeenCalledTimes(1);
+    expect(pi.sendUserMessage).toHaveBeenCalledWith(expect.stringMatching(/^\[PI-PI\] Provider routing changed.*\n\[continuation:\d+]$/s), { deliverAs: "followUp" });
+    expect(orchestrator.pendingContinuations.size).toBe(0);
+  });
+
+  it("in the terminal, still stops the run and continues once the session is idle", async () => {
+    vi.useFakeTimers();
+    setCatalog([SUB, COPILOT_OPUS]);
+    const pi = makePi();
+    const orchestrator = makeOrchestrator(pi);
+    orchestrator.routedMainSpec = SUB;
+    orchestrator.switchModel = vi.fn(async () => true);
+    let idle = false;
+    orchestrator.lastCtx = { isIdle: () => idle };
+    const ctx = { ...ctxOn(SUB), mode: "tui", signal: new AbortController().signal, isIdle: () => idle };
+    await handleMainRateLimit(orchestrator, ctx, SUB);
+    expect(ctx.abort).toHaveBeenCalled();
+    expect(orchestrator.switchModel).not.toHaveBeenCalled();
+    expect(orchestrator.pendingModelSwitches).toHaveLength(1);
+    expect(pi.sendUserMessage).not.toHaveBeenCalled();
+    idle = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => expect(orchestrator.switchModel).toHaveBeenCalled());
+    await vi.waitFor(() => expect(pi.sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("Provider routing changed"), expect.anything()));
+  });
+
   it.each([false, "throw"] as const)("still arms the probe when model switching returns %s", async (failure) => {
     setCatalog([SUB, COPILOT_OPUS]);
     const pi = makePi();

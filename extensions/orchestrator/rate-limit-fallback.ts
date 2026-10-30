@@ -109,6 +109,7 @@ async function pauseAndReroute(
   cause: FallbackCause,
   hintMs: number | null,
   resumeRequest = true,
+  inRun = false,
 ): Promise<boolean> {
   // Paused already, a move parked by whatever paused it is still waiting to
   // carry the main session off; this failure is that move's to recover.
@@ -197,17 +198,33 @@ async function pauseAndReroute(
     orchestrator.pausedMainRoutes.set(key, { from: current, to: next, owned, resume: false, generation: orchestrator.continuationGeneration });
     const paid = splitSpec(next)?.provider === LLM_API_PROVIDER ? " (paid)" : "";
     notice(switchCtx, `${trigger}; switched to ${next}${paid} until ${formatUntil(entry)}.${recovery}`, "warning");
-    if (resume()) orchestrator.queueContinuation("[PI-PI] Provider routing changed after a provider failure. Continue the current request.");
+    if (resume() && !(inRun && orchestrator.continueInRun(switchCtx, ROUTING_CHANGED))) orchestrator.queueContinuation(ROUTING_CHANGED);
   };
   if (resumeRequest) mainMoves.add(move);
   if (resumeRequest && origin === "main") owedRequests.set(move, orchestrator.continuationGeneration);
-  await orchestrator.runModelSwitchBetweenTurns(move);
+  // Carried out inside the failed run, the move lands before pi decides whether
+  // the run goes on, so the request continues on the new model in that run.
+  if (inRun && !orchestrator.modelSwitchInFlight) await orchestrator.runSwitchAction(move);
+  else await orchestrator.runModelSwitchBetweenTurns(move);
   return true;
 }
 
 // The switches pauseAndReroute parks to move the main session off a paused
 // route that also carry the interrupted request on.
 const mainMoves = new WeakSet<object>();
+
+const ROUTING_CHANGED = "[PI-PI] Provider routing changed after a provider failure. Continue the current request.";
+
+/**
+ * Whether a failed main request is rerouted and carried on inside the run that
+ * failed. A host such as bb reports a run that ends on an error as failed,
+ * though pi-pi resumes the request a moment later. The terminal keeps ending
+ * the run, so the user sees the switch before anything continues; print and
+ * JSON runs keep pi's own retries.
+ */
+function continuesInRun(ctx: any): boolean {
+  return ctx?.mode !== undefined && ctx.mode !== "tui" && ctx.mode !== "print" && ctx.mode !== "json";
+}
 
 // The main request each of those moves stopped, by its generation.
 const owedRequests = new WeakMap<object, number>();
@@ -418,10 +435,11 @@ export function claimWorkerTakeover(record: { id: string; runs?: number }): bool
  */
 /** Resolves whether the session is being moved off `spec`, or will resume on it. */
 export async function handleMainRateLimit(orchestrator: Orchestrator, ctx: any, spec: string, message?: string): Promise<boolean> {
-  try { ctx.abort?.(); } catch {}
+  const inRun = continuesInRun(ctx);
+  if (!inRun) try { ctx.abort?.(); } catch {}
   const key = pauseKeyForSpec(spec);
   if (!key) return false;
-  return pauseAndReroute(orchestrator, ctx, key, spec, "main", "rate-limit", retryHintMs(message));
+  return pauseAndReroute(orchestrator, ctx, key, spec, "main", "rate-limit", retryHintMs(message), true, inRun);
 }
 
 export async function handleSubagentRateLimit(orchestrator: Orchestrator, ctx: any, modelId?: string, message?: string): Promise<void> {
