@@ -49,10 +49,12 @@ function mainCheckoutOf(cwd: string): string | undefined {
   return main;
 }
 
-// Run without the caller's GIT_* variables: GIT_DIR and friends would make
-// git describe the repository they name instead of the one `cwd` is in.
+// Variables that make git describe the repository they name instead of the
+// one `cwd` is in. The rest (GIT_EXEC_PATH, GIT_CONFIG_*) are left to git.
+const REPOSITORY_VARIABLES = new Set(["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"]);
+
 function git(cwd: string, flags: string[]): string[] | undefined {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !REPOSITORY_VARIABLES.has(key)));
   try {
     const out = execFileSync("git", ["rev-parse", "--path-format=absolute", ...flags], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
     const lines = out.split("\n").map((line) => line.trim());

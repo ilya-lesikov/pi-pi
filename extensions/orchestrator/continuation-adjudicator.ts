@@ -108,7 +108,7 @@ const RUNNING_THREAD_STATUSES = new Set(["pending", "starting", "active", "stopp
 export function runningChildThreads(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
   if (!env.BB_THREAD_ID) return Promise.resolve([]);
   return new Promise((resolve) => {
-    execFile(env.BB_CLI || "bb", ["thread", "list", "--parent-thread", env.BB_THREAD_ID!, "--json"], { timeout: 5000, encoding: "utf8" }, (error, stdout) => {
+    execFile(env.BB_CLI || "bb", ["thread", "list", "--parent-thread", env.BB_THREAD_ID!, "--include-hidden", "--json"], { timeout: 5000, encoding: "utf8" }, (error, stdout) => {
       if (error) {
         getLogger().debug({ s: "continuation", err: error.message }, "listing child threads failed");
         resolve([]);
