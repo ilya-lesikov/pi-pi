@@ -90,6 +90,15 @@ describe("TranscriptStore", () => {
       expect(readFileSync(join(cwd, ".pp", ".gitignore"), "utf8")).toBe("state/\nlogs/\n");
     });
 
+    it("does not trust a rule that ignores some files but not the folder", () => {
+      writeFileSync(join(cwd, ".pp", ".gitignore"), "*.jsonl\n!w-*.jsonl\n");
+      const warn = vi.fn();
+      const store = new TranscriptStore(cwd, "s", warn, cache);
+      store.open("w-1");
+      expect(store.fileFor("w-1")!.startsWith(cache)).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/outside the project/));
+    });
+
     it("moves transcripts out when git says nothing ignores them", () => {
       writeFileSync(join(cwd, ".pp", ".gitignore"), "logs/\n");
       const warn = vi.fn();

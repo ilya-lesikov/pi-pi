@@ -194,10 +194,14 @@ function ensureIgnored(cwd: string, path: string): boolean {
   }
 }
 
-/** Git's verdict on `path`, or undefined outside a repository or when git cannot run. */
+/**
+ * Git's verdict on the directory `path`, or undefined outside a repository or
+ * when git cannot run. The directory itself is asked about: once it is ignored
+ * no rule can re-include a file inside it, whatever the file is named.
+ */
 function gitIgnores(cwd: string, path: string): boolean | undefined {
   try {
-    execFileSync("git", ["check-ignore", "-q", "--", join(path, "probe.jsonl")], { cwd, stdio: "ignore", timeout: 5000 });
+    execFileSync("git", ["check-ignore", "-q", "--", `${path}/`], { cwd, stdio: "ignore", timeout: 5000 });
     return true;
   } catch (error: any) {
     return error?.status === 1 ? false : undefined;
