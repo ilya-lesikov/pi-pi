@@ -145,7 +145,7 @@ const TOOL_SEGMENTS: ToolSegment[] = [
   {
     header: "Edit/write files:",
     items: [
-      { tools: ["edit"], text: "- edit: targeted in-file changes. Use it rather than sed -i or a script that rewrites the file: it runs the project's afterEdit commands, reports diagnostics, and hosts show the change as a diff." },
+      { tools: ["edit"], text: "- edit: targeted in-file changes. Use it rather than sed -i or a script that rewrites the file: it reports the language server's diagnostics on the result, and hosts show the change as a diff." },
       { tools: ["write"], text: "- write: overwrite or create a whole file." },
     ],
   },

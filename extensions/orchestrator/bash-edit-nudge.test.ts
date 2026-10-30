@@ -13,6 +13,8 @@ describe("editsThroughShell", () => {
     expect(editsThroughShell("sed -i.bak -e 's/a/b/' x")).toBe(true);
     expect(editsThroughShell("sed --in-place 's/a/b/' x")).toBe(true);
     expect(editsThroughShell("perl -pi -e 's/a/b/' x")).toBe(true);
+    expect(editsThroughShell("perl -pi.bak -e 's/a/b/' x")).toBe(true);
+    expect(editsThroughShell("sed -i'' 's/a/b/' x")).toBe(true);
     expect(editsThroughShell("cd pkg && sed -i 's/a/b/' x.go")).toBe(true);
     expect(editsThroughShell("rg -l foo | xargs sed -i 's/a/b/'")).toBe(true);
     expect(editsThroughShell("python3 - <<'EOF'\np='a.go'\ns=open(p).read()\nopen(p,'w').write(s)\nEOF")).toBe(true);
@@ -25,6 +27,8 @@ describe("editsThroughShell", () => {
     expect(editsThroughShell("python3 -c 'print(open(\"a\").read())'")).toBe(false);
     expect(editsThroughShell("python3 -c 'import sys; sys.stdout.write(\"x\")'")).toBe(false);
     expect(editsThroughShell("go generate ./... && task format")).toBe(false);
+    expect(editsThroughShell("perl -Ilib t/x.t")).toBe(false);
+    expect(editsThroughShell("perl -MList::Util=sum -e 1")).toBe(false);
     expect(editsThroughShell("cat > /tmp/x.md <<'EOF'\nbody\nEOF")).toBe(false);
   });
 });

@@ -5,11 +5,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 // those apart from source edits is guesswork, and a wrong nudge costs more
 // than a missed one.
 // Only where a command starts, so `rg "sed -i"` searching for one is not one.
-const IN_PLACE = /(?:^|[;&|(\n]|\bxargs)\s*(?:sed\s+(?:-[a-zA-Z]*i|--in-place)|perl\s+-[a-zA-Z]*i)/;
+const IN_PLACE = /(?:^|[;&|(\n]|\bxargs)\s*(?:sed\s+(?:-[a-zA-Z]*i(?=[\s.'"]|$)|--in-place)|perl\s+-[a-zA-Z]*i(?=[\s.'"]|$))/;
 const PYTHON = /\bpython3?\b/;
 const PYTHON_WRITE = /\.write_text\(|open\([^)]*,\s*["'][wa]\+?["']/;
 
-const NUDGE = "[pi-pi] This command edited files through the shell. For source changes use `edit` (or `write` for a whole file): they run the project's afterEdit commands, report diagnostics, and hosts show them as diffs.";
+const NUDGE = "[pi-pi] This command edited files through the shell. For source changes use `edit` (or `write` for a whole file): they report the language server's diagnostics on the result, and hosts show them as diffs.";
 
 // Shown the first few times, then now and then, so a long session that keeps
 // editing through the shell is reminded without every result carrying it.
