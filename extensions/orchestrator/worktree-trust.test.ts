@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -57,6 +57,10 @@ describe("registerWorktreeTrust", () => {
     expect(decide(forged, { [main]: true })).toBe("undecided");
     // Pointing at the real worktree's record fails its link back.
     writeFileSync(join(forged, ".git"), `gitdir: ${join(main, ".git", "worktrees", "wt")}\n`);
+    expect(decide(forged, { [main]: true })).toBe("undecided");
+    // So does a .git symlinked to the real worktree's own.
+    rmSync(join(forged, ".git"));
+    symlinkSync(join(worktree, ".git"), join(forged, ".git"));
     expect(decide(forged, { [main]: true })).toBe("undecided");
   });
 

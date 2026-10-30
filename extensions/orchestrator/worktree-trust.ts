@@ -40,7 +40,10 @@ function mainCheckoutOf(cwd: string): string | undefined {
   if (!top || !gitDir || !common || basename(common) !== ".git") return undefined;
   if (canonical(dirname(gitDir)) !== canonical(join(common, "worktrees"))) return undefined;
   const backLink = readFileSync(join(gitDir, "gitdir"), "utf8").trim();
-  if (canonical(resolve(gitDir, backLink)) !== canonical(join(top, ".git"))) return undefined;
+  // Folders, not the .git files: a .git symlinked to the real worktree's
+  // resolves to the same file from any folder.
+  const linked = resolve(gitDir, backLink);
+  if (basename(linked) !== ".git" || canonical(dirname(linked)) !== canonical(top)) return undefined;
   const main = canonical(dirname(common));
   if (!statSync(join(main, ".git")).isDirectory() || main === canonical(top)) return undefined;
   return main;
