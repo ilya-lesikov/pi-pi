@@ -11,6 +11,7 @@ import {
   type ExtensionFactory,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { registerBashEditNudge } from "../bash-edit-nudge.js";
 import { registerBashGuard } from "../bash-guard.js";
 import type { WorkerFinding, WorkerResult, WorkerSession, WorkerSessionHooks, WorkerSpawnSpec } from "./types.js";
 
@@ -53,7 +54,7 @@ export function createChildSessionFactory(env: ChildSessionEnv) {
         { name: "pi-pi-worker-channel", hidden: true, factory: (pi) => registerChildTools(pi, spec, hooks) },
         // Only for roles that have bash: registering it would hand bash to one that has not.
         ...(env.toolNames(spec).includes("bash")
-          ? [{ name: "pi-pi-worker-bash", hidden: true, factory: (pi: ExtensionAPI) => registerBashGuard(pi, env.bashTimeoutSec) }]
+          ? [{ name: "pi-pi-worker-bash", hidden: true, factory: (pi: ExtensionAPI) => { registerBashGuard(pi, env.bashTimeoutSec); registerBashEditNudge(pi); } }]
           : []),
       ],
       systemPromptOverride: () => env.systemPrompt(spec),

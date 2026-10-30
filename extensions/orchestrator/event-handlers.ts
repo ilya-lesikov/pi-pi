@@ -28,6 +28,7 @@ import { installConsoleGuard } from "./console-guard.js";
 import { claimWorkerTakeover, clearAllPauses, demoteUnusableSubscription, handleMainAuthFailure, handleMainRateLimit, handleMainRefusal, handleSubagentAuthFailure, handleSubagentRateLimit, handleSubscriptionRouteOutage, isAuthError, isModelRefusal, isPolicyBlockError, isRateLimitError, retryHintMs, takeOverMainRateLimit, takeOverWorkerRateLimit, takenOverByFallback } from "./rate-limit-fallback.js";
 import { adjudicateCheckIn, adjudicateContinuation, runningChildThreads } from "./continuation-adjudicator.js";
 import { registerTasks } from "./tasks/index.js";
+import { registerBashEditNudge } from "./bash-edit-nudge.js";
 import { registerBashGuard } from "./bash-guard.js";
 import { registerBbBridge } from "./bb-bridge.js";
 import { registerAskUser, registerConfirm } from "./ask/index.js";
@@ -671,6 +672,7 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
   registerConfirm(pi, orchestrator.questions);
   registerQuestionHooks(pi, orchestrator.questions);
   registerBashGuard(pi, () => (orchestrator.config?.performance?.internals?.bashTimeout ?? 0) / 1000);
+  registerBashEditNudge(pi);
   registerLspTool(pi, () => orchestrator.lsp);
   registerLspWarmup(pi, () => orchestrator.lsp, () => orchestrator.config?.lsp.diagnosticsAfterEdit ?? false);
   pi.on("message_end", async (event: any) => {

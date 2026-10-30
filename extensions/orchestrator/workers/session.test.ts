@@ -7,7 +7,12 @@ const sdk = vi.hoisted(() => ({
   loadErrors: [] as any[],
   createOptions: [] as any[],
   guards: [] as any[],
+  nudges: [] as any[],
   settings: [] as any[],
+}));
+
+vi.mock("../bash-edit-nudge.js", () => ({
+  registerBashEditNudge: (pi: any) => sdk.nudges.push(pi),
 }));
 
 vi.mock("../bash-guard.js", () => ({
@@ -134,6 +139,7 @@ beforeEach(() => {
   sdk.sessions.length = 0;
   sdk.createOptions.length = 0;
   sdk.guards.length = 0;
+  sdk.nudges.length = 0;
   sdk.settings.length = 0;
   sdk.loadErrors = [];
 });
@@ -472,6 +478,7 @@ describe("worker channel tools", () => {
     expect(entry).toBeDefined();
     entry.factory("child-pi");
     expect(sdk.guards).toEqual([{ pi: "child-pi", timeoutSec: 120 }]);
+    expect(sdk.nudges).toEqual(["child-pi"]);
     const readOnly = createChildSessionFactory({ ...factoryEnv(), toolNames: () => ["read"] });
     await readOnly(spec(), h);
     expect(sdk.loaders[1].options.extensionFactories.map((f: any) => f.name)).not.toContain("pi-pi-worker-bash");
