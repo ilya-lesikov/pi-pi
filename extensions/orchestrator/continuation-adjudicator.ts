@@ -94,12 +94,16 @@ export async function adjudicateCheckIn(pi: ExtensionAPI, ctx: any, contextMessa
   return answer === undefined ? false : parseCheckInAdjudication(answer);
 }
 
-const RUNNING_THREAD_STATUSES = new Set(["active", "starting"]);
+// "pending" waits for capacity and "stopping" is still winding down: both end
+// in a report like a running thread does.
+const RUNNING_THREAD_STATUSES = new Set(["pending", "starting", "active", "stopping"]);
 
 /**
- * The bb child threads of this session's thread that are still running, as
- * "id (title)". A turn that only waits for them is done: bb delivers each
- * one's outcome as a new message. Empty outside bb and on any failure.
+ * The bb child threads of this session's thread that are still running and
+ * will report here when they end, as "id (title)". A turn that only waits for
+ * them is done: bb delivers each one's outcome as a new message. A child set to
+ * notify only when stuck, or never, is not one to wait for. Empty outside bb
+ * and on any failure.
  */
 export function runningChildThreads(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
   if (!env.BB_THREAD_ID) return Promise.resolve([]);
@@ -113,7 +117,7 @@ export function runningChildThreads(env: NodeJS.ProcessEnv = process.env): Promi
       try {
         const threads = JSON.parse(stdout);
         resolve(Array.isArray(threads)
-          ? threads.filter((thread) => RUNNING_THREAD_STATUSES.has(thread?.status)).map((thread) => thread.title ? `${thread.id} (${thread.title})` : String(thread.id))
+          ? threads.filter((thread) => RUNNING_THREAD_STATUSES.has(thread?.status) && (thread.parentNotifications ?? "auto") === "auto").map((thread) => thread.title ? `${thread.id} (${thread.title})` : String(thread.id))
           : []);
       } catch {
         resolve([]);

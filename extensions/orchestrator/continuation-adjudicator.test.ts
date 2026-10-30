@@ -138,8 +138,8 @@ describe("continuation adjudication", () => {
     afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
     it("lists the running children of this thread, and nothing outside bb", async () => {
-      const cli = fakeBb(`[ "$4" = thr_parent ] || exit 1; echo '[{"id":"thr_a","status":"active","title":"card 1"},{"id":"thr_b","status":"idle","title":"done"},{"id":"thr_c","status":"starting","title":null}]'`);
-      await expect(runningChildThreads({ BB_THREAD_ID: "thr_parent", BB_CLI: cli })).resolves.toEqual(["thr_a (card 1)", "thr_c"]);
+      const cli = fakeBb(`[ "$4" = thr_parent ] || exit 1; echo '[{"id":"thr_a","status":"active","title":"card 1","parentNotifications":"auto"},{"id":"thr_b","status":"idle","title":"done"},{"id":"thr_c","status":"starting","title":null},{"id":"thr_d","status":"pending","title":"queued"},{"id":"thr_e","status":"active","title":"quiet","parentNotifications":"stuck"},{"id":"thr_f","status":"active","title":"muted","parentNotifications":"off"}]'`);
+      await expect(runningChildThreads({ BB_THREAD_ID: "thr_parent", BB_CLI: cli })).resolves.toEqual(["thr_a (card 1)", "thr_c", "thr_d (queued)"]);
       await expect(runningChildThreads({ BB_CLI: cli })).resolves.toEqual([]);
     });
 
