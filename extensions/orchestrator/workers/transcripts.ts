@@ -1,5 +1,6 @@
 import { randomUUID, createHash } from "node:crypto";
 import { appendFile, chmod, mkdir, open, readdir, rm, stat } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -48,7 +49,7 @@ export class TranscriptStore {
     const fallback = join(this.cacheRoot, createHash("sha256").update(this.cwd).digest("hex").slice(0, 16), session);
     let chosen = local;
     if (/\s/.test(local)) chosen = fallback;
-    else if (!ensureIgnored(join(this.cwd, ".pp"))) {
+    else if (!ensureIgnored(this.cwd, join(".pp", "workers", session))) {
       chosen = fallback;
       this.warn("Worker transcripts are kept outside the project: .pp/.gitignore does not ignore .pp/workers.");
     }
@@ -156,10 +157,15 @@ export class TranscriptStore {
 }
 
 /**
- * Makes sure git ignores .pp/workers. A missing .pp/.gitignore is created
- * ignoring everything; an existing one is never edited, only read.
+ * Makes sure git ignores `path` (under .pp/workers). Git's own answer counts
+ * first: a global or repository-wide rule can ignore .pp already. Otherwise a
+ * missing .pp/.gitignore is created ignoring everything; an existing one is
+ * never edited, only read when git cannot answer.
  */
-function ensureIgnored(ppDir: string): boolean {
+function ensureIgnored(cwd: string, path: string): boolean {
+  const byGit = gitIgnores(cwd, path);
+  if (byGit) return true;
+  const ppDir = join(cwd, ".pp");
   const file = join(ppDir, ".gitignore");
   try {
     if (!existsSync(file)) {
@@ -167,6 +173,7 @@ function ensureIgnored(ppDir: string): boolean {
       writeFileSync(file, "*\n", { flag: "wx" });
       return true;
     }
+    if (byGit === false) return false;
     // The last rule that matches wins, so a later "!workers" undoes an earlier
     // "*"; anything that could unignore the folder counts against it.
     let ignored = false;
@@ -184,6 +191,16 @@ function ensureIgnored(ppDir: string): boolean {
     return ignored;
   } catch {
     return false;
+  }
+}
+
+/** Git's verdict on `path`, or undefined outside a repository or when git cannot run. */
+function gitIgnores(cwd: string, path: string): boolean | undefined {
+  try {
+    execFileSync("git", ["check-ignore", "-q", "--", join(path, "probe.jsonl")], { cwd, stdio: "ignore", timeout: 5000 });
+    return true;
+  } catch (error: any) {
+    return error?.status === 1 ? false : undefined;
   }
 }
 
