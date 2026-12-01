@@ -116,10 +116,12 @@ describe("delegationBlock", () => {
     expect(block).toMatch(/outside this repo \(docs, APIs, the web, standards\)/);
   });
 
-  it("tells the caller that subagents start with empty context", () => {
+  it("tells the caller that subagents start with empty context and what a brief carries", () => {
     const block = delegationBlock(OPUS, pools);
     expect(block).toContain("EMPTY context");
-    expect(block).toMatch(/recall the main-session\s*\n?history/);
+    expect(block).toMatch(/one behaviour that can be tested on its own/);
+    expect(block).toMatch(/the command that proves it done/);
+    expect(block).toMatch(/Review findings on a worker's change go back to that worker with\s+agent_send/);
   });
 });
 

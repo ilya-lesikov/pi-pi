@@ -1828,7 +1828,7 @@ describe("session-first core", () => {
         expect(documents).toHaveLength(1);
         expect((documents as string[])[0]).toContain('<skill name="house-rules" replaces="pp-code-rules" source="project"');
         const prompt = renderGenericPrompt(orchestrator, { cwd: project, model: { provider: "test", id: "model" } } as any, ["Agent", "load_skill"]);
-        expect(prompt).toContain('Pass skills: ["house-rules"] on every spawn that writes code.');
+        expect(prompt).toContain('Task workers get skills: ["house-rules"] on their own;');
         expect(prompt).toContain("- house-rules: local rules (project, replaces pp-code-rules, subagents)");
       } finally {
         rmSync(project, { recursive: true, force: true });
@@ -1839,7 +1839,7 @@ describe("session-first core", () => {
       const { project, orchestrator } = setup();
       try {
         const prompt = renderGenericPrompt(orchestrator, { cwd: project, model: { provider: "test", id: "model" } } as any, ["Agent", "load_skill"]);
-        expect(prompt).toContain('Pass skills: ["pp-code-rules"] on every spawn that writes code.');
+        expect(prompt).toContain('Task workers get skills: ["pp-code-rules"] on their own;');
         orchestrator.config.skills.loadBundled = false;
         const without = renderGenericPrompt(orchestrator, { cwd: project, model: { provider: "test", id: "model" } } as any, ["Agent", "load_skill"]);
         expect(without).not.toContain("Pass skills:");
