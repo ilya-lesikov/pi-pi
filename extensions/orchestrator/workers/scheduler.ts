@@ -20,8 +20,11 @@ export function registerSchedulerReminder(pi: ExtensionAPI, workers: () => Worke
     const slots = manager.slots();
     const free = slots.max - slots.running - slots.queued;
     const pending = tasks.current().tasks.filter((task) => task.status === "pending");
-    if (free <= 0 || !pending.length) return undefined;
-    const state = `${free}|${pending.map((task) => task.id).join(",")}`;
+    if (free <= 0 || !pending.length) {
+      lastShown = undefined;
+      return undefined;
+    }
+    const state = JSON.stringify([free, pending.map((task) => [task.id, task.subject])]);
     if (state === lastShown) return undefined;
     lastShown = state;
     const running = manager.list().filter((record) => record.status === "running").map((record) => `${record.id} (${record.spec.description})`);

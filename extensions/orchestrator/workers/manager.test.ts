@@ -141,23 +141,69 @@ describe("WorkerManager — never holding the parent", () => {
     expect(outcome.records[0]!.question?.text).toBe("which branch?");
   });
 
-  it("returns from wait with another worker's undelivered news, naming the waited workers still running", async () => {
+  it("returns from wait with another worker's unseen news, naming the waited workers still running", async () => {
     const { factory, sessions } = fakeFactory();
     const workers = manager(factory, { maxConcurrent: () => 3 });
     const a = workers.spawn(spec());
     const b = workers.spawn(spec());
     const c = workers.spawn(spec());
     await flush();
-    void sessions[2]!.hooks.askParent("old question", undefined);
     const pending = workers.wait([a.id], 60_000);
     sessions[1]!.finishRun("b done");
-    const outcome = await pending;
-    expect(outcome).toMatchObject({ kind: "settled", records: [b], waiting: [a] });
-    expect(c.question).toBeDefined();
-    workers.markDelivered([b]);
+    expect(await pending).toMatchObject({ kind: "settled", records: [b], waiting: [a] });
     const next = workers.wait([a.id], 60_000);
     void sessions[2]!.hooks.askParent("new question", undefined);
     expect(await next).toMatchObject({ kind: "question", records: [c], waiting: [a] });
+  });
+
+  it("returns a question asked before the wait began that the parent has not seen yet", async () => {
+    const { factory, sessions } = fakeFactory();
+    const workers = manager(factory);
+    const a = workers.spawn(spec());
+    const b = workers.spawn(spec());
+    await flush();
+    void sessions[1]!.hooks.askParent("old question", undefined);
+    expect(await workers.wait([a.id], 20)).toMatchObject({ kind: "question", records: [b], waiting: [a] });
+    // Claimed by that wait: the next one does not return it again.
+    expect((await workers.wait([a.id], 20)).kind).toBe("timeout");
+  });
+
+  it("returns a settlement that was sent but not yet seen", async () => {
+    const { factory, sessions } = fakeFactory();
+    const workers = manager(factory);
+    const a = workers.spawn(spec());
+    const b = workers.spawn(spec());
+    await flush();
+    sessions[1]!.finishRun("b done");
+    await flush();
+    // What a steered delivery does: it no longer pushes it, but the model has not seen it.
+    b.undelivered = false;
+    expect(await workers.wait([a.id], 20)).toMatchObject({ kind: "settled", records: [b], waiting: [a] });
+  });
+
+  it("hands another worker's news to only one of two parallel waits", async () => {
+    const { factory, sessions } = fakeFactory();
+    const workers = manager(factory, { maxConcurrent: () => 3 });
+    const a = workers.spawn(spec());
+    const b = workers.spawn(spec());
+    const c = workers.spawn(spec());
+    await flush();
+    const first = workers.wait([a.id], 30);
+    const second = workers.wait([b.id], 30);
+    sessions[2]!.finishRun("c done");
+    const outcomes = await Promise.all([first, second]);
+    expect(outcomes.filter((outcome) => outcome.records.includes(c))).toHaveLength(1);
+    expect(outcomes.map((outcome) => outcome.kind).sort()).toEqual(["settled", "timeout"]);
+  });
+
+  it("ends a wait with an adopted result", async () => {
+    const { factory } = fakeFactory();
+    const workers = manager(factory);
+    const a = workers.spawn(spec());
+    await flush();
+    const pending = workers.wait([a.id], 60_000);
+    const adopted = workers.adopt({ ...a, id: "explore-9", status: "completed", runs: 1, settlement: 1, undelivered: true, waitHolds: 0 });
+    expect(await pending).toMatchObject({ kind: "settled", records: [adopted], waiting: [a] });
   });
 
   it("kills a worker that ignores a graceful stop once the grace period ends", async () => {
@@ -686,26 +732,50 @@ describe("WorkerManager — lifecycle", () => {
     await expect(answer).resolves.toBe("yes");
   });
 
-  it("spaces new workers' starts apart while still filling every free slot, but never holds a resumed run", async () => {
+  it("spaces new workers' first prompts apart while still filling every free slot, but never holds a resumed run", async () => {
     vi.useFakeTimers();
     const { factory, sessions } = fakeFactory();
     const workers = manager(factory, { maxConcurrent: () => 3, startSpacingMs: 2_000 });
     const [a, b, c] = [workers.spawn(spec()), workers.spawn(spec()), workers.spawn(spec())];
-    expect([a.status, b.status, c.status]).toEqual(["running", "queued", "queued"]);
+    expect([a.status, b.status, c.status]).toEqual(["running", "running", "running"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessions.map((session) => session.runs.length)).toEqual([1, 0, 0]);
     await vi.advanceTimersByTimeAsync(1_999);
-    expect(b.status).toBe("queued");
+    expect(sessions[1]!.runs).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1);
-    expect([b.status, c.status]).toEqual(["running", "queued"]);
+    expect(sessions.map((session) => session.runs.length)).toEqual([1, 1, 0]);
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(c.status).toBe("running");
+    expect(sessions[2]!.runs).toHaveLength(1);
     sessions[0]!.finishRun("x");
     await vi.advanceTimersByTimeAsync(0);
     expect(a.status).toBe("completed");
     expect(workers.resume(a.id, "more")).toBe(true);
-    expect(a.status).toBe("running");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessions[0]!.runs.at(-1)).toBe("more");
   });
 
-  it("starts a resumed run queued behind a new one that is waiting out the spacing", async () => {
+  it("spaces first prompts even when building the sessions takes different times", async () => {
+    vi.useFakeTimers();
+    const { factory, sessions } = fakeFactory();
+    const delays = [1_500, 0];
+    const slow = vi.fn(async (s: WorkerSpawnSpec, hooks: WorkerSessionHooks) => {
+      await new Promise((resolve) => setTimeout(resolve, delays.shift()));
+      return factory(s, hooks);
+    });
+    const workers = manager(slow, { maxConcurrent: () => 3, startSpacingMs: 2_000 });
+    workers.spawn(spec());
+    await vi.advanceTimersByTimeAsync(1_000);
+    workers.spawn(spec());
+    await vi.advanceTimersByTimeAsync(600);
+    // The second session was ready first, a second in; the first sent its prompt half a second later.
+    expect(sessions.map((session) => session.runs.length)).toEqual([1, 0]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sessions[1]!.runs).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sessions[1]!.runs).toHaveLength(1);
+  });
+
+  it("starts a resumed run while new ones wait their turn to send the first prompt", async () => {
     vi.useFakeTimers();
     const { factory, sessions } = fakeFactory();
     const workers = manager(factory, { maxConcurrent: () => 3, startSpacingMs: 2_000 });
@@ -714,13 +784,13 @@ describe("WorkerManager — lifecycle", () => {
     sessions[0]!.finishRun("x");
     await vi.advanceTimersByTimeAsync(0);
     const fresh = workers.spawn(spec());
-    expect(fresh.status).toBe("queued");
-    const blocker = [workers.spawn(spec()), workers.spawn(spec())];
-    expect(blocker.every((record) => record.status === "queued")).toBe(true);
-    // The two new ones fill the slots once spaced; the resumed one goes now.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessions[1]!.runs).toHaveLength(0);
     expect(workers.resume(a.id, "more")).toBe(true);
-    expect(a.status).toBe("running");
-    expect(fresh.status).toBe("queued");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessions[0]!.runs.at(-1)).toBe("more");
+    expect(fresh.status).toBe("running");
+    expect(sessions[1]!.runs).toHaveLength(0);
   });
 
   it("starts queued workers when the limit is raised", async () => {

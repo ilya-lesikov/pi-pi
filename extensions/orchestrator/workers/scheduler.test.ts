@@ -55,6 +55,19 @@ describe("scheduler reminder", () => {
     expect(await reminder()).toBeUndefined();
   });
 
+  it("shows a state again after it stopped applying, and when an unstarted item is renamed", async () => {
+    const { snapshot, reminder, spawn } = setup();
+    createTask(snapshot, { subject: "a", description: "" });
+    spawn("one");
+    expect(await reminder()).toContain("#1 a.");
+    updateTask(snapshot, "1", { status: "in_progress" }, 0);
+    expect(await reminder()).toBeUndefined();
+    updateTask(snapshot, "1", { status: "pending" }, 0);
+    expect(await reminder()).toContain("#1 a.");
+    updateTask(snapshot, "1", { subject: "b" }, 0);
+    expect(await reminder()).toContain("#1 b.");
+  });
+
   it("stays quiet while every slot is taken", async () => {
     const { manager, snapshot, reminder, spawn } = setup();
     createTask(snapshot, { subject: "a", description: "" });

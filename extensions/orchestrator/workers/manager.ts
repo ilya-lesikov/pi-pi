@@ -14,7 +14,7 @@ export interface WorkerManagerOptions {
   /** How long an ask_parent question waits for an answer. */
   questionTimeoutMs?: () => number;
   tickMs?: number;
-  /** The least time between two new workers' starts, so a burst of spawns does not reach the provider at once. A resumed run is not held. */
+  /** The least time between two new workers' first prompts, so a burst of spawns does not reach the provider at once. A resumed run is not held. */
   startSpacingMs?: number;
   /** Every message a worker's session finishes, including after a stop was asked for. */
   onMessage?: (record: WorkerRecord, message: unknown) => void;
@@ -91,8 +91,7 @@ export class WorkerManager {
   /** Failed workers a provider recovery may still resume, with what ends it early; a stop, a kill or a resume takes that back. */
   private readonly recoveries = new Map<string, () => void>();
   private ticker: ReturnType<typeof setInterval> | null = null;
-  private drainTimer: ReturnType<typeof setTimeout> | null = null;
-  private lastStartAt = -Infinity;
+  private nextPromptAt = -Infinity;
   private counter = 0;
   private spawnedAny = false;
   private readonly now: () => number;
@@ -349,32 +348,36 @@ export class WorkerManager {
     this.waiters.clear();
     if (this.ticker) clearInterval(this.ticker);
     this.ticker = null;
-    if (this.drainTimer) clearTimeout(this.drainTimer);
-    this.drainTimer = null;
   }
 
   /**
    * Waits until any listed worker settles or asks a question, the timeout
    * passes, or the signal fires — whichever comes first. Never longer.
-   * Another worker's news the parent has not been handed yet ends the wait
-   * too, so a wait on one worker never sits on another's result.
+   * Another worker's news the parent has not seen yet ends the wait too, so
+   * a wait on one worker never sits on another's result. Each wait that
+   * returns news claims it as seen, so parallel waits never return the same news.
    */
   async wait(ids: string[], timeoutMs: number, signal?: AbortSignal): Promise<WaitOutcome> {
     const records = ids.map((id) => this.get(id)).filter((record): record is WorkerRecord => !!record);
-    // A question already pending when the wait began has been, or is being, delivered.
-    const askedBefore = new Set(this.list().map((record) => record.question));
+    const claim = (outcome: WaitOutcome): WaitOutcome => {
+      for (const record of outcome.records) {
+        if (outcome.kind === "question" && record.question) record.question.seen = true;
+        else record.seenSettlement = record.settlement;
+      }
+      return outcome;
+    };
     const check = (): WaitOutcome | null => {
       const asking = records.filter((record) => record.question);
-      if (asking.length) return { kind: "question", records: asking };
+      if (asking.length) return claim({ kind: "question", records: asking });
       const settled = records.filter((record) => !ACTIVE_STATUSES.has(record.status));
-      if (settled.length) return { kind: "settled", records: settled };
+      if (settled.length) return claim({ kind: "settled", records: settled });
       const others = this.list().filter((record) => !records.includes(record));
       const waiting = records.filter((record) => this.records.has(record.id));
-      const otherAsking = others.filter((record) => record.question && !askedBefore.has(record.question));
-      if (otherAsking.length) return { kind: "question", records: otherAsking, waiting };
+      const otherAsking = others.filter((record) => record.question && !record.question.seen);
+      if (otherAsking.length) return claim({ kind: "question", records: otherAsking, waiting });
       // A failure a provider recovery may still resume has nothing to report yet.
-      const otherSettled = others.filter((record) => !ACTIVE_STATUSES.has(record.status) && record.undelivered && !this.recoveries.has(record.id));
-      if (otherSettled.length) return { kind: "settled", records: otherSettled, waiting };
+      const otherSettled = others.filter((record) => !ACTIVE_STATUSES.has(record.status) && record.seenSettlement !== record.settlement && !this.recoveries.has(record.id));
+      if (otherSettled.length) return claim({ kind: "settled", records: otherSettled, waiting });
       return null;
     };
     const immediate = check();
@@ -411,7 +414,10 @@ export class WorkerManager {
 
   /** Marks settlements as seen by the parent so they are not pushed again. */
   markDelivered(records: WorkerRecord[]): void {
-    for (const record of records) record.undelivered = false;
+    for (const record of records) {
+      record.undelivered = false;
+      record.seenSettlement = record.settlement;
+    }
   }
 
   /** Takes in a settled worker read back from an earlier process, under a free id. It has no session to resume. */
@@ -424,6 +430,7 @@ export class WorkerManager {
     if (Number.isFinite(n)) this.counter = Math.max(this.counter, n);
     this.records.set(id, record);
     this.emit({ type: "changed", record });
+    this.notifyWaiters();
     return record;
   }
 
@@ -444,29 +451,7 @@ export class WorkerManager {
       }
       const running = this.list().filter((entry) => entry.status === "running").length;
       if (running >= Math.max(1, this.options.maxConcurrent())) return;
-      const delay = record.runs === 0 ? this.lastStartAt + (this.options.startSpacingMs ?? 0) - this.now() : 0;
-      if (delay > 0) {
-        // A resumed run is not held behind a new one's spacing.
-        const resumed = this.queue.findIndex((queuedId) => {
-          const queued = this.get(queuedId);
-          return queued?.status === "queued" && queued.runs > 0;
-        });
-        if (resumed >= 0) {
-          const [resumedId] = this.queue.splice(resumed, 1);
-          void this.start(this.get(resumedId!)!);
-          continue;
-        }
-        if (!this.drainTimer) {
-          this.drainTimer = setTimeout(() => {
-            this.drainTimer = null;
-            this.drain();
-          }, delay);
-          this.drainTimer.unref?.();
-        }
-        return;
-      }
       this.queue.shift();
-      if (record.runs === 0) this.lastStartAt = this.now();
       void this.start(record);
     }
   }
@@ -510,6 +495,17 @@ export class WorkerManager {
         }
         live.session = session;
         if (record.startPhase !== undefined) this.setPhase(record, "sending the prompt");
+      }
+      // Spaced at the first prompt rather than at the start: building a session takes as long as it takes.
+      if (record.runs === 1) {
+        const at = Math.max(this.now(), this.nextPromptAt);
+        this.nextPromptAt = at + (this.options.startSpacingMs ?? 0);
+        if (at > this.now()) {
+          if (record.startPhase !== undefined) this.setPhase(record, "waiting its turn to send the prompt");
+          await new Promise<void>((resolve) => setTimeout(resolve, at - this.now()).unref?.());
+          if (live.epoch !== epoch || record.status !== "running") return;
+          if (record.startPhase !== undefined) this.setPhase(record, "sending the prompt");
+        }
       }
       const run = async (text: string): Promise<boolean> => {
         await session.run(text);

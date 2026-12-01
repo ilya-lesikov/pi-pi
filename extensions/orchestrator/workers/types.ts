@@ -21,6 +21,8 @@ export interface WorkerQuestion {
   id: string;
   text: string;
   askedAt: number;
+  /** The parent has seen it: a tool result showed it, or its transcript took in an update carrying it. */
+  seen?: boolean;
 }
 
 export interface WorkerUsage {
@@ -138,6 +140,8 @@ export interface WorkerRecord {
   settlement?: number;
   /** A settlement not yet delivered to the parent. */
   undelivered: boolean;
+  /** The settlement the parent has seen: a tool result showed it, or its transcript took in an update carrying it. Sending is not seeing. */
+  seenSettlement?: number;
   /** Set while agent_wait holds this id, so the push delivery does not duplicate it. */
   waitHolds: number;
   stallWarned: boolean;

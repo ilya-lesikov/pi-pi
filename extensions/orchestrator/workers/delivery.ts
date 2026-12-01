@@ -11,6 +11,8 @@ export interface DeliveryItem {
   record: WorkerRecord;
   /** For a settlement: which one, taken when it was queued. */
   settlement?: number;
+  /** For a question: which one, taken when it was sent. */
+  questionId?: string;
 }
 
 export interface WorkerMessageDetails {
@@ -158,7 +160,14 @@ export class WorkerDelivery {
     const items = this.unconfirmed.get(deliveryId);
     if (!items) return;
     this.unconfirmed.delete(deliveryId);
-    for (const item of items) if (item.kind === "settled") this.acks.push({ record: item.record, settlement: item.settlement });
+    for (const item of items) {
+      if (item.kind === "settled") {
+        this.acks.push({ record: item.record, settlement: item.settlement });
+        if (item.settlement !== undefined && (item.record.seenSettlement ?? 0) < item.settlement) item.record.seenSettlement = item.settlement;
+      } else if (item.kind === "question" && item.record.question && item.record.question.id === item.questionId) {
+        item.record.question.seen = true;
+      }
+    }
   }
 
   /** The root run ended; steered updates it never took in were dropped with its queue. */
@@ -219,7 +228,7 @@ export class WorkerDelivery {
       return;
     }
     if (streaming && !silent) this.inFlight.set(deliveryId, ready);
-    this.unconfirmed.set(deliveryId, ready);
+    this.unconfirmed.set(deliveryId, ready.map((item) => item.kind === "question" ? { ...item, questionId: item.record.question?.id } : item));
     for (const item of ready) if (item.kind === "settled") item.record.undelivered = false;
     if (this.outbox.length) this.schedule(this.options.pollMs ?? 1000);
   }

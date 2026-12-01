@@ -196,6 +196,28 @@ describe("WorkerDelivery", () => {
     expect(delivery.pending()).toBe(0);
   });
 
+  it("counts an update as seen only once the transcript confirms it, and only the question it carried", () => {
+    const { host: h, sent } = host({ isStreaming: () => true });
+    const delivery = new WorkerDelivery(h);
+    const done = record({ settlement: 1 });
+    const asking = record({ id: "explore-2", status: "running", question: { id: "q1", text: "?", askedAt: 0 } });
+    delivery.enqueue({ kind: "settled", record: done });
+    delivery.enqueue({ kind: "question", record: asking });
+    delivery.flush();
+    expect(done.undelivered).toBe(false);
+    expect(done.seenSettlement).toBeUndefined();
+    expect(asking.question!.seen).toBeUndefined();
+    const kept = record({ id: "explore-3", status: "running", question: { id: "q3", text: "which?", askedAt: 0 } });
+    delivery.enqueue({ kind: "question", record: kept });
+    delivery.flush();
+    asking.question = { id: "q2", text: "again?", askedAt: 1 };
+    delivery.confirm(sent[0]!.message.details.deliveryId);
+    delivery.confirm(sent[1]!.message.details.deliveryId);
+    expect(done.seenSettlement).toBe(1);
+    expect(asking.question.seen).toBeUndefined();
+    expect(kept.question!.seen).toBe(true);
+  });
+
   it("holds everything while the session is compacting", () => {
     const { host: h, sent } = host({ isBusy: () => true });
     const delivery = new WorkerDelivery(h);
