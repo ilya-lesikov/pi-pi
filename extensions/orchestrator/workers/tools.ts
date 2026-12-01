@@ -60,8 +60,9 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
       const spec = host.prepareSpawn(params, toolCallId, ctx);
       if (typeof spec === "string") return { ...text(spec), isError: true } as any;
       const record = manager.spawn(spec);
-      const queued = record.status === "queued" ? " It is queued behind the concurrency limit and starts when a slot frees." : "";
-      const message = `Started worker ${record.id} (${spec.type}: ${spec.description}); it is still running.${queued} Its result will arrive as a worker update; keep working.\n${slotsLine(manager.slots())}`;
+      const slots = manager.slots();
+      const queued = record.status !== "queued" ? "" : slots.running < slots.max ? " It starts in a moment: starts are spaced apart." : " It is queued behind the concurrency limit and starts when a slot frees.";
+      const message = `Started worker ${record.id} (${spec.type}: ${spec.description}); it is still running.${queued} Its result will arrive as a worker update; keep working.\n${slotsLine(slots)}`;
       if (!host.paseoCards?.()) return text(message, { id: record.id });
       // Paseo follows the file named on an "Output file:" line, and needs the
       // worker id and status in the details to keep its card up to date.

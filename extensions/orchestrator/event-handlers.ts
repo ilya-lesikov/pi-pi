@@ -233,7 +233,7 @@ export function renderGenericPrompt(orchestrator: Orchestrator, ctx: any, toolNa
   const skillManifest = skills.length === 0 ? "" : [
     "<skills>",
     "Detailed operating guidance lives in skills, loaded via load_skill. Each entry below is the skill's own description and states WHEN it applies — a hard trigger: load the skill BEFORE starting matching work. Skill documents are stateless and reloadable.",
-    ...(skills.some((skill) => skill.audience === "any") ? ["Subagents cannot load skills. Entries marked \"subagents\" can be handed to one: name them in the Agent call's skills parameter and they are preloaded into its prompt. The rest are written for you alone."] : []),
+    ...(skills.some((skill) => skill.audience === "any") ? ["Workers cannot load skills, except twins, which may load those marked \"subagents\". Those entries can be handed to any worker: name them in the Agent call's skills parameter and they are preloaded into its prompt. The rest are written for you alone."] : []),
     ...skills.map((skill) => `- ${skill.name}: ${skill.description} (${[skill.layer, ...(skill.replaces ? [`replaces ${skill.replaces}`] : []), ...(skill.audience === "any" ? ["subagents"] : [])].join(", ")})`),
     "</skills>",
   ].join("\n");

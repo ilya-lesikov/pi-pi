@@ -446,6 +446,16 @@ export class WorkerManager {
       if (running >= Math.max(1, this.options.maxConcurrent())) return;
       const delay = record.runs === 0 ? this.lastStartAt + (this.options.startSpacingMs ?? 0) - this.now() : 0;
       if (delay > 0) {
+        // A resumed run is not held behind a new one's spacing.
+        const resumed = this.queue.findIndex((queuedId) => {
+          const queued = this.get(queuedId);
+          return queued?.status === "queued" && queued.runs > 0;
+        });
+        if (resumed >= 0) {
+          const [resumedId] = this.queue.splice(resumed, 1);
+          void this.start(this.get(resumedId!)!);
+          continue;
+        }
         if (!this.drainTimer) {
           this.drainTimer = setTimeout(() => {
             this.drainTimer = null;

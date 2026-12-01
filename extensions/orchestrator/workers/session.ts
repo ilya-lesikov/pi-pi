@@ -12,7 +12,8 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { registerBashGuard } from "../bash-guard.js";
-import { shapeTwinTools } from "./twin.js";
+import { SCHEDULER_PREFIX } from "./scheduler.js";
+import { shapeTwinTools, twinSeed } from "./twin.js";
 import type { WorkerFinding, WorkerResult, WorkerSession, WorkerSessionHooks, WorkerSpawnSpec } from "./types.js";
 
 export interface ChildSessionEnv {
@@ -75,7 +76,8 @@ export function createChildSessionFactory(env: ChildSessionEnv) {
     hooks.onPhase("creating the agent session");
     // A twin starts with the main agent's conversation as it was last sent.
     const sessionManager = SessionManager.inMemory(env.cwd);
-    for (const message of fork?.messages ?? []) sessionManager.appendMessage(message as any);
+    const seed = fork ? twinSeed(fork.messages, (text) => text.startsWith(SCHEDULER_PREFIX)) : [];
+    for (const message of seed) sessionManager.appendMessage(message);
     const { session } = await createAgentSession({
       cwd: env.cwd,
       agentDir,
@@ -91,7 +93,7 @@ export function createChildSessionFactory(env: ChildSessionEnv) {
     interrupt.install(session);
     hooks.onPhase("binding extensions");
     await session.bindExtensions({});
-    return new ChildSession(session, hooks, interrupt, registry, fork?.messages.length ?? 0);
+    return new ChildSession(session, hooks, interrupt, registry, seed.length);
   };
 }
 

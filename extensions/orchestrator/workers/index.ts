@@ -287,6 +287,9 @@ function onWorkerEvent(event: WorkerEvent, manager: WorkerManager, hooks: Worker
  */
 export async function resumeOnNewRouting(manager: WorkerManager, record: WorkerRecord, retried: Set<string>, setModel: (record: WorkerRecord, spec: string) => Promise<boolean>): Promise<boolean> {
   if (retried.has(record.id) || record.status !== "failed" || !manager.recovering(record.id)) return false;
+  // A twin is worth having only on the main agent's model, whose cache holds
+  // its conversation: on its role's model it would pay for all of it again.
+  if (record.spec.fork) return false;
   const target = getAgentDefinition(record.spec.type)?.model;
   if (!target || target === record.modelId) return false;
   if (!await setModel(record, target)) return false;
@@ -371,7 +374,9 @@ function prepareSpawn(orchestrator: Orchestrator, hooks: WorkerHooks, params: { 
     const refusal = forkRefusal(orchestrator.lastRequest, type);
     if (refusal) return refusal;
     const fork = orchestrator.lastRequest!;
-    const preload = preloadFor(hooks, type, params.skills);
+    // Only what was asked for: the copied conversation already carries what
+    // the main agent loaded, and the instruction is read again on every step.
+    const preload = hooks.preloadSkills(params.skills);
     if (typeof preload === "string") return preload;
     return {
       type,

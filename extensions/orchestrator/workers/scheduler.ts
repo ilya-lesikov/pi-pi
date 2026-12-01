@@ -8,6 +8,8 @@ import type { WorkerManager } from "./manager.js";
  * cached prefix stays intact, never stored in the session, and shown again
  * only once the free slots or the unstarted items change.
  */
+export const SCHEDULER_PREFIX = "[PI-PI] Scheduler:";
+
 export function registerSchedulerReminder(pi: ExtensionAPI, workers: () => WorkerManager | null, tasks: TaskFeed): void {
   let lastShown: string | undefined;
   pi.on("session_start", async () => { lastShown = undefined; });
@@ -23,7 +25,7 @@ export function registerSchedulerReminder(pi: ExtensionAPI, workers: () => Worke
     if (state === lastShown) return undefined;
     lastShown = state;
     const running = manager.list().filter((record) => record.status === "running").map((record) => `${record.id} (${record.spec.description})`);
-    const text = `[PI-PI] Scheduler: ${free}/${slots.max} worker slots free; running: ${running.join(", ") || "none"}. Unstarted checklist items: ${pending.map((task) => `#${task.id} ${task.subject}`).join(", ")}. Start those that are independent of running work and touch different files, or say what blocks them.`;
+    const text = `${SCHEDULER_PREFIX} ${free}/${slots.max} worker slots free; running: ${running.join(", ") || "none"}. Unstarted checklist items: ${pending.map((task) => `#${task.id} ${task.subject}`).join(", ")}. Start those that are independent of running work and touch different files, or say what blocks them.`;
     return { messages: [...event.messages, { role: "user", content: [{ type: "text", text }], timestamp: Date.now() }] };
   });
 }

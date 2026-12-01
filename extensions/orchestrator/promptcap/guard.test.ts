@@ -212,6 +212,20 @@ describe("PromptGuard", () => {
     expect(guard.ratioFor("anthropic/claude-opus-4-8")!).toBeLessThan(2.1);
   });
 
+  it("counts a twin's copied conversation in what it predicts, so a charge for the whole prompt teaches the right ratio", () => {
+    const guard = new PromptGuard({ settings: () => settings() });
+    const copied = conversation(20, 4000);
+    const own = conversation(1, 400);
+    guard.apply(own, ctx(1_000_000), [], copied);
+    const whole = guard.lastTokens!;
+    const alone = new PromptGuard({ settings: () => settings() });
+    alone.apply([...copied, ...own], ctx(1_000_000), []);
+    // Charged what the whole prompt weighs, the twin learns a ratio near one.
+    guard.calibrate(alone.lastTokens!, "anthropic/claude-opus-4-8");
+    expect(whole).toBeGreaterThan(alone.lastTokens! * 0.9);
+    expect(guard.ratioFor("anthropic/claude-opus-4-8")!).toBeLessThan(1.2);
+  });
+
   it("learns the ratio from what the provider charged", () => {
     const guard = new PromptGuard({ settings: () => settings() });
     guard.apply(conversation(2, 4000), ctx(), []);

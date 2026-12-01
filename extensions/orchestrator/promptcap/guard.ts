@@ -148,17 +148,22 @@ export class PromptGuard {
     return true;
   }
 
-  apply(messages: AgentMessage[], ctx: any, tools: unknown[]): AgentMessage[] {
+  /**
+   * Folds `messages` to fit. `frozen` goes out ahead of them untouched (a
+   * twin's copy of the main agent's conversation), so it counts like the
+   * system prompt: part of every request, never something folding can take.
+   */
+  apply(messages: AgentMessage[], ctx: any, tools: unknown[], frozen: AgentMessage[] = []): AgentMessage[] {
     const settings = this.host.settings();
     applyCacheRetention(settings);
     if (ctx?.sessionManager) guards.set(ctx.sessionManager, this);
     const modelKey = modelKeyOf(ctx);
     const systemPrompt = typeof ctx?.getSystemPrompt === "function" ? ctx.getSystemPrompt() : undefined;
-    const fixed = fixedBytes(systemPrompt, tools);
+    const imageTokens = imageTokensFor(settings, modelKey);
+    const fixed = fixedBytes(systemPrompt, tools) + (frozen.length ? messagesBytes(frozen, imageTokens) : 0);
     const ratio = this.estimator.ratioFor(modelKey) ?? 1;
 
     const window = ctx?.getContextUsage?.()?.contextWindow;
-    const imageTokens = imageTokensFor(settings, modelKey);
     // Summaries already written replace what they stand for before anything is
     // measured, so every request carries the same text in their place and the
     // prefix the cache is keyed on does not move.
@@ -542,7 +547,7 @@ export function registerPromptGuard(pi: ExtensionAPI, guard: PromptGuard): void 
     // and the cache holds it as it went: only what the twin adds is folded.
     const frozen = frozenPrefix(messages);
     const tools = activeTools(pi);
-    const folded = guard.apply(frozen ? messages.slice(frozen) : messages, ctx, tools);
+    const folded = guard.apply(frozen ? messages.slice(frozen) : messages, ctx, tools, messages.slice(0, frozen));
     await guard.foldProse(folded, ctx, requestTools(pi));
     return { messages: (frozen ? [...messages.slice(0, frozen), ...folded] : folded) as any };
   });
@@ -592,7 +597,7 @@ export function requestTools(pi: ExtensionAPI): ToolShape[] {
   return names
     .map((name) => all.get(name))
     .filter((tool): tool is NonNullable<typeof tool> => Boolean(tool))
-    .map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters as unknown }));
+    .map((tool: any) => ({ name: tool.name, description: tool.description, parameters: tool.parameters as unknown, ...(tool.constrainedSampling !== undefined ? { constrainedSampling: tool.constrainedSampling } : {}) }));
 }
 
 /** What a summary request may answer with: no more than the model can produce or the window can hold. */

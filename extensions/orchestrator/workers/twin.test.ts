@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { forkRefusal, frozenPrefix, shapeTwinTools, twinInstruction, TWIN_MARKER, type ForkSnapshot } from "./twin.js";
+import { forkRefusal, frozenPrefix, shapeTwinTools, twinInstruction, twinSeed, TWIN_MARKER, type ForkSnapshot } from "./twin.js";
 
 const snapshot = (over: Partial<ForkSnapshot> = {}): ForkSnapshot => ({
   systemPrompt: "system",
@@ -61,5 +61,22 @@ describe("frozenPrefix", () => {
     expect(frozenPrefix(messages.slice(0, 2))).toBe(0);
     expect(twinInstruction("look", "explore")).toMatch(/^\[PI-PI\] You are a twin[\s\S]*look[\s\S]*You only read/);
     expect(TWIN_MARKER).toBe("[PI-PI] You are a twin");
+  });
+});
+
+describe("twinSeed", () => {
+  it("leaves off reminders meant only for the main agent at the end, and nothing else", () => {
+    const user = (text: string) => ({ role: "user", content: [{ type: "text", text }] });
+    const messages = [user("[PI-PI] Scheduler: a"), user("work"), { role: "assistant", content: [] }, user("[PI-PI] Scheduler: 4/7 free")];
+    const mainOnly = (text: string) => text.startsWith("[PI-PI] Scheduler:");
+    expect(twinSeed(messages, mainOnly)).toEqual(messages.slice(0, 3));
+    expect(twinSeed(messages.slice(0, 3), mainOnly)).toEqual(messages.slice(0, 3));
+  });
+});
+
+describe("shapeTwinTools with strict sampling", () => {
+  it("keeps the main agent's sampling setting on every tool", () => {
+    const shapes = [{ name: "Agent", description: "a", parameters: {}, constrainedSampling: { strict: true } }];
+    expect(shapeTwinTools([], shapes)[0].constrainedSampling).toEqual({ strict: true });
   });
 });

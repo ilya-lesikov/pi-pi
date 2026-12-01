@@ -21,6 +21,7 @@ export interface ToolShape {
   name: string;
   description: string;
   parameters: unknown;
+  constrainedSampling?: unknown;
 }
 
 /** The main agent's last request as it went to the provider, from which a twin starts. */
@@ -49,7 +50,7 @@ export function forkRefusal(snapshot: ForkSnapshot | null | undefined, type: str
 
 export function twinInstruction(brief: string, type: string): string {
   const role = type === "explore"
-    ? "You only read: edits, writes and commands that change anything are refused."
+    ? "You only read: edits and writes are refused, and you run no command that changes anything."
     : "Do not commit, push or open anything on a forge unless the task says so.";
   return [
     `${TWIN_MARKER}: a copy of the agent above, started by it to do one task while it carries on. Everything above is shared context, not your task list.`,
@@ -72,17 +73,34 @@ export function shapeTwinTools(own: any[], shapes: ToolShape[]): any[] {
   const byName = new Map(own.map((tool) => [tool.name, tool]));
   return shapes.map((shape) => {
     const tool = byName.get(shape.name);
-    if (tool) return { ...tool, description: shape.description, parameters: shape.parameters };
+    const sent = { description: shape.description, parameters: shape.parameters, ...(shape.constrainedSampling !== undefined ? { constrainedSampling: shape.constrainedSampling } : {}) };
+    if (tool) return { ...tool, ...sent };
     return {
       name: shape.name,
       label: shape.name,
-      description: shape.description,
-      parameters: shape.parameters,
+      ...sent,
       execute: async () => {
         throw new Error(`${shape.name} is not available to a twin. Do the task with the tools you have, and say in your result what the agent that started you should do with ${shape.name}.`);
       },
     };
   });
+}
+
+/**
+ * The main agent's messages a twin starts with. A reminder meant only for the
+ * main agent at the end of them (to start workers, which a twin cannot) is left
+ * off: it costs the cache only the reminder itself.
+ */
+export function twinSeed(messages: readonly any[], mainOnly: (text: string) => boolean): any[] {
+  let end = messages.length;
+  while (end > 0) {
+    const message = messages[end - 1];
+    const content = message?.role === "user" ? message.content : undefined;
+    const text = typeof content === "string" ? content : Array.isArray(content) ? content.find((part: any) => part?.type === "text")?.text : undefined;
+    if (typeof text !== "string" || !mainOnly(text)) break;
+    end--;
+  }
+  return messages.slice(0, end) as any[];
 }
 
 /** How many messages at the start of `messages` are the copied conversation, to be sent untouched. */
