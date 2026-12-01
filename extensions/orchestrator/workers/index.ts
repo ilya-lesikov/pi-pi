@@ -34,6 +34,7 @@ export interface WorkerHooks {
 }
 
 const RECOVERY_DECISION_MS = 30_000;
+const START_SPACING_MS = 2_000;
 
 /** Failed workers whose provider recovery has not decided yet: neither active nor delivered. */
 const recovering = new Set<string>();
@@ -70,6 +71,7 @@ export function createWorkers(orchestrator: Orchestrator, hooks: WorkerHooks, cr
       projectTrusted: () => ctx()?.isProjectTrusted?.() ?? false,
     }),
     maxConcurrent: () => config()?.agents?.maxConcurrentSubagents ?? 4,
+    startSpacingMs: START_SPACING_MS,
     stallWarnMs: () => config()?.performance?.internals?.workerStallWarn ?? 0,
     startTimeoutMs: () => config()?.performance?.internals?.workerStartTimeout ?? 0,
     modelStaleMs: () => config()?.performance?.internals?.workerModelStale ?? 0,

@@ -14,6 +14,8 @@ export interface WorkerManagerOptions {
   /** How long an ask_parent question waits for an answer. */
   questionTimeoutMs?: () => number;
   tickMs?: number;
+  /** The least time between two new workers' starts, so a burst of spawns does not reach the provider at once. A resumed run is not held. */
+  startSpacingMs?: number;
   /** Every message a worker's session finishes, including after a stop was asked for. */
   onMessage?: (record: WorkerRecord, message: unknown) => void;
   /** Finished records kept for inspection and resume. */
@@ -86,6 +88,8 @@ export class WorkerManager {
   /** Failed workers a provider recovery may still resume, with what ends it early; a stop, a kill or a resume takes that back. */
   private readonly recoveries = new Map<string, () => void>();
   private ticker: ReturnType<typeof setInterval> | null = null;
+  private drainTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastStartAt = -Infinity;
   private counter = 0;
   private readonly now: () => number;
 
@@ -335,6 +339,8 @@ export class WorkerManager {
     this.waiters.clear();
     if (this.ticker) clearInterval(this.ticker);
     this.ticker = null;
+    if (this.drainTimer) clearTimeout(this.drainTimer);
+    this.drainTimer = null;
   }
 
   /**
@@ -421,11 +427,26 @@ export class WorkerManager {
 
   private drain(): void {
     while (this.queue.length) {
-      const running = this.list().filter((record) => record.status === "running").length;
+      const record = this.records.get(this.queue[0]!);
+      if (!record || record.status !== "queued") {
+        this.queue.shift();
+        continue;
+      }
+      const running = this.list().filter((entry) => entry.status === "running").length;
       if (running >= Math.max(1, this.options.maxConcurrent())) return;
-      const id = this.queue.shift()!;
-      const record = this.records.get(id);
-      if (!record || record.status !== "queued") continue;
+      const delay = record.runs === 0 ? this.lastStartAt + (this.options.startSpacingMs ?? 0) - this.now() : 0;
+      if (delay > 0) {
+        if (!this.drainTimer) {
+          this.drainTimer = setTimeout(() => {
+            this.drainTimer = null;
+            this.drain();
+          }, delay);
+          this.drainTimer.unref?.();
+        }
+        return;
+      }
+      this.queue.shift();
+      if (record.runs === 0) this.lastStartAt = this.now();
       void this.start(record);
     }
   }

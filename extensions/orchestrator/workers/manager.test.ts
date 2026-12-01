@@ -667,6 +667,25 @@ describe("WorkerManager — lifecycle", () => {
     await expect(answer).resolves.toBe("yes");
   });
 
+  it("spaces new workers' starts apart while still filling every free slot, but never holds a resumed run", async () => {
+    vi.useFakeTimers();
+    const { factory, sessions } = fakeFactory();
+    const workers = manager(factory, { maxConcurrent: () => 3, startSpacingMs: 2_000 });
+    const [a, b, c] = [workers.spawn(spec()), workers.spawn(spec()), workers.spawn(spec())];
+    expect([a.status, b.status, c.status]).toEqual(["running", "queued", "queued"]);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(b.status).toBe("queued");
+    await vi.advanceTimersByTimeAsync(1);
+    expect([b.status, c.status]).toEqual(["running", "queued"]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(c.status).toBe("running");
+    sessions[0]!.finishRun("x");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.status).toBe("completed");
+    expect(workers.resume(a.id, "more")).toBe(true);
+    expect(a.status).toBe("running");
+  });
+
   it("starts queued workers when the limit is raised", async () => {
     const { factory } = fakeFactory();
     let limit = 1;

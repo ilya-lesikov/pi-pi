@@ -815,7 +815,8 @@ describe("session-first core", () => {
     orchestrator.mainTurnInFlight = true;
     ctx.isIdle = () => false;
     orchestrator.workers!.spawn(workerSpec());
-    await flushWorkers();
+    // New workers start spaced apart.
+    await vi.waitFor(() => expect(sessions[1]).toBeDefined(), { timeout: 3_000 });
     sessions[1]!.finish("second");
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(pi.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ customType: "pi-pi-worker" }), { deliverAs: "steer" });
