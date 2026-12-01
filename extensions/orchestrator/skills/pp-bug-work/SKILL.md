@@ -49,6 +49,8 @@ This applies whenever a dependency, the language runtime, the operating system o
 ## Slow, hungry or leaking
 
 - A performance problem is a bug whose reproduction is a measurement. Pin the workload, measure the baseline several times, and report the variance as well as the mean.
+- Before any expensive run, write down a short contract and cheaply verify what you can of it first: the pinned candidate and workload revisions; the exact operation measured and where its timer starts and ends, since a parent or aggregate timer does not prove a narrower hypothesis; data roles and cardinality matching the real bottleneck, since an empty repository does not reproduce a populated one; the intended cold or warm state and which work must actually happen; the success criteria and what makes a run invalid.
+- After the run, check the report against that contract before calling anything a speedup. A "cold" run that rebuilt nothing is a workload mismatch, not a speedup. A partial run gives diagnostics, not end-to-end evidence.
 - Profile before you optimise. The profile names the hot path. Do not guess it from reading code.
 - Change one thing at a time, measure after each change, and keep the numbers. Report before and after, with the same workload and the same machine.
 - Check that the result is still correct after every optimisation. A faster wrong answer is a regression.

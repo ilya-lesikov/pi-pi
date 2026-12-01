@@ -71,6 +71,7 @@ describe("skills", () => {
     expect(text("pp-review")).toContain("Zero findings is a valid result");
     expect(text("pp-feature-work")).toContain("Most features are problems someone has already solved");
     expect(text("pp-bug-work")).toContain("Reproduce before you theorise");
+    expect(text("pp-bug-work")).toContain("A \"cold\" run that rebuilt nothing is a workload mismatch, not a speedup");
     expect(text("pp-ops-work")).toContain("Ask before anything destructive");
     expect(text("pp-investigate")).toContain("Read the source, not your memory of it");
   });
