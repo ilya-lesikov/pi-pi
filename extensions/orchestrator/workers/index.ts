@@ -10,6 +10,7 @@ import { createChildSessionFactory } from "./session.js";
 import { paseoStatus, registerWorkerTools } from "./tools.js";
 import { TranscriptStore } from "./transcripts.js";
 import { existsSync } from "node:fs";
+import { collectContextFiles, renderContextInjection } from "../context-injection.js";
 import { dirname } from "node:path";
 import { ledgerFileFor, recoveredRecord, unreportedEntries, WorkerLedger } from "./ledger.js";
 import { currentHost, notice } from "../notices.js";
@@ -64,7 +65,7 @@ export function createWorkers(orchestrator: Orchestrator, hooks: WorkerHooks, cr
     createSession: createSession ?? createChildSessionFactory({
       cwd: orchestrator.cwd,
       modelRegistry: () => ctx()?.modelRegistry,
-      systemPrompt: (spec) => systemPromptFor(spec, orchestrator.cwd),
+      systemPrompt: (spec) => systemPromptFor(spec, orchestrator),
       toolNames: (spec) => getAgentDefinition(spec.type)?.tools ?? [],
       childExtension: (pi) => hooks.childExtension(pi),
       bashTimeoutSec: () => (config()?.performance?.internals?.workerBashTimeout ?? 0) / 1000,
@@ -314,8 +315,13 @@ export function resumeInPlace(manager: WorkerManager, record: WorkerRecord, retr
   return manager.resume(record.id, message);
 }
 
-function systemPromptFor(spec: WorkerSpawnSpec, cwd: string): string {
+// pi's own context files stay off in the child session (noContextFiles): this
+// block carries the same files the root's prompt does, under the same toggles.
+function systemPromptFor(spec: WorkerSpawnSpec, orchestrator: Orchestrator): string {
+  const cwd = orchestrator.cwd;
   const definition = getAgentDefinition(spec.type);
+  const toggles = orchestrator.config?.contextInjection;
+  const projectContext = toggles ? renderContextInjection(collectContextFiles(cwd, toggles)) : "";
   return [
     `<active_agent name="${spec.type}"/>`,
     "",
@@ -333,6 +339,7 @@ function systemPromptFor(spec: WorkerSpawnSpec, cwd: string): string {
     "- ask_parent only for a decision that changes the work and that you cannot settle under the safest reversible reading; it waits for the answer.",
     "- If you are told to stop, call submit_result with status \"partial\" and what you have, immediately.",
     "</worker_channel>",
+    ...(projectContext ? ["", `<project_context>\n${projectContext}\n</project_context>`] : []),
   ].join("\n");
 }
 

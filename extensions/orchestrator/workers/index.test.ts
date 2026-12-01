@@ -134,6 +134,30 @@ describe("createWorkers", () => {
     expect(hooks.childExtension).toHaveBeenCalledWith("child-pi");
   });
 
+  it("gives a worker the project's context files once, under the root's toggles", () => {
+    const root = mkdtempSync(join(tmpdir(), "pp-worker-context-"));
+    const previous = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+    try {
+      const project = join(root, "project");
+      mkdirSync(project, { recursive: true });
+      writeFileSync(join(project, "AGENTS.md"), "Use tabs.");
+      writeFileSync(join(project, "CLAUDE.md"), "Run make test.");
+      const { orchestrator: orch } = orchestrator({ cwd: project });
+      createWorkers(orch, workerHooks());
+      const prompt = childEnv.value!.systemPrompt(spec());
+      expect(prompt).toContain(`<project_context>\n<context_file scope="project" type="agents" source="${join(project, "AGENTS.md")}">\nUse tabs.\n</context_file>`);
+      expect(prompt.split("Use tabs.")).toHaveLength(2);
+      expect(prompt).toContain("Run make test.");
+      orch.config.contextInjection.projectClaude = false;
+      expect(childEnv.value!.systemPrompt(spec())).not.toContain("Run make test.");
+    } finally {
+      if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previous;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("limits concurrency to the configured maximum", async () => {
     const { factory } = fakeFactory();
     const { orchestrator: orch } = orchestrator();
