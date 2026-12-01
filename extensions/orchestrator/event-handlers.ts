@@ -8,10 +8,12 @@ import { initTracer, finalizeTracer, getTracer } from "./tracer.js";
 import { forgetMissingCbmBin, registerCbmTools } from "./cbm.js";
 import { registerExaTools } from "./exa.js";
 import { registerAstSearchTool } from "./ast-search.js";
-import { registerBillingHook } from "./billing-spoof.js";
+import { injectBillingHeader, registerBillingHook } from "./billing-spoof.js";
 import { OMISSION_INSTRUCTION, registerRecallTools } from "./promptcap/recall.js";
 import { PromptGuard, registerPromptGuard } from "./promptcap/guard.js";
 import { fileRatioStore } from "./promptcap/ratios.js";
+import { PROSE_SUMMARY_TYPE, summariesOnBranch } from "./promptcap/prose.js";
+import { completeAsSession } from "./one-shot.js";
 import { collectContextFiles, renderContextInjection, summarizeContextInjectionSize } from "./context-injection.js";
 import { currentSkillSet } from "./skill-set.js";
 import { loadSkill } from "./skills-manifest.js";
@@ -445,14 +447,45 @@ async function drainPendingModelSwitch(orchestrator: Orchestrator): Promise<void
  * which is what the transcript and the recall tools read.
  */
 function registerPromptcap(orchestrator: PromptcapState): void {
+  const pi = orchestrator.pi;
   const guard = new PromptGuard({
     settings: () => orchestrator.config.promptcap,
     notify: (message, level) => notice(orchestrator.lastCtx, message, level),
     log: (event, message) => getLogger().debug(event, message),
     ratios: fileRatioStore(),
+    summaries: {
+      load: (ctx) => summariesOnBranch(ctx?.sessionManager),
+      save: (_ctx, summary) => pi.appendEntry(PROSE_SUMMARY_TYPE, summary),
+      recallable: () => typeof pi.getActiveTools !== "function" || pi.getActiveTools().includes("vcc_recall"),
+    },
+    complete: (ctx, context, options) => completeAsSession(ctx, context, {
+      ...options,
+      reasoning: ctx?.thinkingLevel ?? (typeof pi.getThinkingLevel === "function" ? pi.getThinkingLevel() : undefined),
+      thinkingBudgets: thinkingBudgets(ctx),
+      sessionId: ctx?.sessionManager?.getSessionId?.(),
+      // The session's requests carry it, so a summary request without it is
+      // refused on a subscription and shares no cached prefix anywhere else.
+      onPayload: (payload) => {
+        injectBillingHeader(payload);
+        return payload;
+      },
+    }),
   });
   orchestrator.promptGuard = guard;
   registerPromptGuard(orchestrator.pi, guard);
+}
+
+/**
+ * The thinking budgets the session's requests carry, read the way pi reads
+ * them: a request that asks for another budget does not share the session's
+ * cached prompt. Unknown leaves the provider's default, which costs only that.
+ */
+function thinkingBudgets(ctx: any): Record<string, number | undefined> | undefined {
+  try {
+    return SettingsManager.create(ctx?.cwd ?? process.cwd(), getAgentDir(), { projectTrusted: ctx?.isProjectTrusted?.() ?? false }).getThinkingBudgets() as Record<string, number | undefined> | undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function registerSubagentPromptcap(pi: ExtensionAPI, config: Orchestrator["config"]): void {

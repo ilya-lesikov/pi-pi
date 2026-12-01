@@ -87,6 +87,16 @@ export interface PromptcapConfig extends PromptcapModelConfig {
    *  between 0 and 1 (default 0.3). The rest is the room the prompt grows back
    *  into before the next fold. */
   keepFraction?: number;
+  /** Summarize the oldest prose once what cannot be folded outgrows
+   *  proseCeilingFraction of the window (default true). Off = prose is never
+   *  touched, and a long enough session outgrows its window. */
+  proseFolding?: boolean;
+  /** The share of the usable window the unfoldable prompt may reach before its
+   *  oldest prose is summarized, between 0 and 1 (default 0.6). */
+  proseCeilingFraction?: number;
+  /** What summarizing brings it back down to, as a share of the usable window
+   *  below proseCeilingFraction (default 0.35). */
+  proseLowWaterFraction?: number;
   /** Ask Anthropic to hold the prompt cache for an hour rather than five
    *  minutes (default true). Off = the provider default, which expires across
    *  any pause longer than a coffee and re-buys the prompt at write price. */
@@ -392,6 +402,16 @@ function validatePromptcap(value: unknown): void {
     if (typeof f !== "number" || !Number.isFinite(f) || f <= 0 || f >= 1) {
       throw new Error("config.promptcap.keepFraction must be a number between 0 and 1, exclusive");
     }
+  }
+  ensureBool(c.proseFolding, "config.promptcap.proseFolding");
+  for (const key of ["proseCeilingFraction", "proseLowWaterFraction"] as const) {
+    const f = c[key];
+    if (f !== undefined && (typeof f !== "number" || !Number.isFinite(f) || f <= 0 || f >= 1)) {
+      throw new Error(`config.promptcap.${key} must be a number between 0 and 1, exclusive`);
+    }
+  }
+  if (typeof c.proseCeilingFraction === "number" && typeof c.proseLowWaterFraction === "number" && c.proseLowWaterFraction >= c.proseCeilingFraction) {
+    throw new Error("config.promptcap.proseLowWaterFraction must be below proseCeilingFraction");
   }
   if (c.perModel !== undefined) {
     const perModel = requireObject(c.perModel, "config.promptcap.perModel");

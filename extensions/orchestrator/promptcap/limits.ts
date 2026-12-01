@@ -121,6 +121,12 @@ export interface PromptcapSettings extends PromptcapModelSettings {
    * strictly between 0 and 1. Absent means {@link DEFAULT_KEEP_FRACTION}.
    */
   keepFraction?: number;
+  /** Whether the oldest prose is summarized once the floor outgrows its share of the window. Absent means yes. */
+  proseFolding?: boolean;
+  /** Absent means {@link DEFAULT_PROSE_CEILING_FRACTION}. */
+  proseCeilingFraction?: number;
+  /** Absent means {@link DEFAULT_PROSE_LOW_WATER_FRACTION}. */
+  proseLowWaterFraction?: number;
   /**
    * Whether to ask Anthropic to hold the prompt cache for an hour instead of
    * five minutes. Absent means yes.
@@ -167,6 +173,53 @@ export interface PromptcapSettings extends PromptcapModelSettings {
    * full `provider/id` or the bare id.
    */
   perModel: Record<string, PromptcapModelSettings>;
+}
+
+// Where summarizing the oldest prose starts and what it brings the floor back
+// down to, as shares of the usable window. Both sit well below the window
+// because the summary is written by the session's own model reading the whole
+// prompt, and that request needs the prompt plus room for its answer.
+export const DEFAULT_PROSE_CEILING_FRACTION = 0.6;
+export const DEFAULT_PROSE_LOW_WATER_FRACTION = 0.35;
+
+export interface ProseLimits {
+  /** The floor past which the oldest prose is summarized. */
+  ceiling: number;
+  /** What summarizing brings the floor back down to. */
+  lowWater: number;
+  /** The model's whole window, or 0 when unknown. */
+  window: number;
+}
+
+/**
+ * The prose budget for `modelKey`, or null when prose is not to be touched.
+ *
+ * Measured against the window less what a turn generates rather than against
+ * the tool ceiling, which climbs with the floor and so could never be what
+ * says the floor has grown too far. A model whose window nobody knows is
+ * measured against the configured ceiling instead.
+ */
+export function proseLimitsFor(settings: PromptcapSettings, modelKey: string | undefined, reportedWindow?: number): ProseLimits | null {
+  if (!settings.enabled || settings.proseFolding === false) return null;
+  const resolved = resolveSettings(settings, modelKey);
+  const window = resolved.contextWindow && resolved.contextWindow > 0
+    ? resolved.contextWindow
+    : reportedWindow && reportedWindow > 0 ? reportedWindow : 0;
+  // A small window keeps room for an answer in proportion, where the tool
+  // ceiling's fixed reserve would leave nothing and switch summarizing off on
+  // exactly the models that need it soonest.
+  const usable = window > 0
+    ? window - Math.min(OUTPUT_RESERVE, Math.floor(window / 4)) - Math.floor(window * WINDOW_MARGIN)
+    : resolved.maxPromptTokens && resolved.maxPromptTokens > 0 ? resolved.maxPromptTokens : DEFAULT_MAX_PROMPT_TOKENS;
+  if (usable <= 0) return null;
+  const fraction = (value: number | undefined, fallback: number) => (value && value > 0 && value < 1 ? value : fallback);
+  const ceilingFraction = fraction(settings.proseCeilingFraction, DEFAULT_PROSE_CEILING_FRACTION);
+  // A low-water mark at or above the ceiling would summarize on every request;
+  // configuration rejects one given alongside a ceiling, so this only catches
+  // the default meeting a ceiling set below it.
+  const configuredLow = fraction(settings.proseLowWaterFraction, DEFAULT_PROSE_LOW_WATER_FRACTION);
+  const lowFraction = configuredLow < ceilingFraction ? configuredLow : ceilingFraction * 0.6;
+  return { ceiling: Math.floor(usable * ceilingFraction), lowWater: Math.floor(usable * lowFraction), window };
 }
 
 export function resolveSettings(settings: PromptcapSettings, modelKey: string | undefined): PromptcapModelSettings {

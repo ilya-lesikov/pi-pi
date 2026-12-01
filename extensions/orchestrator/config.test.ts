@@ -79,6 +79,10 @@ describe("validateConfig", () => {
     expect(() => validateConfig({ promptcap: { perModel: { m: { maxPromptTokens: 1 } } } })).toThrow("config.promptcap.perModel.m.maxPromptTokens");
     expect(() => validateConfig({ promptcap: { imageTurnsLowWater: 1.5 } })).toThrow("config.promptcap.imageTurnsLowWater must be an integer");
     expect(() => validateConfig({ promptcap: { imageTurnsCeiling: 0 } })).toThrow("config.promptcap.imageTurnsCeiling");
+    expect(() => validateConfig({ promptcap: { proseCeilingFraction: 1 } })).toThrow("config.promptcap.proseCeilingFraction");
+    expect(() => validateConfig({ promptcap: { proseFolding: "yes" } as any })).toThrow("config.promptcap.proseFolding");
+    expect(() => validateConfig({ promptcap: { proseCeilingFraction: 0.4, proseLowWaterFraction: 0.5 } })).toThrow("proseLowWaterFraction must be below");
+    expect(() => validateConfig({ promptcap: { proseFolding: true, proseCeilingFraction: 0.5, proseLowWaterFraction: 0.3 } })).not.toThrow();
   });
 
   it("defaults every provider on, in subscription-first order, and validates the sections", () => {

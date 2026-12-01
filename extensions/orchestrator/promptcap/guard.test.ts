@@ -254,30 +254,30 @@ describe("registerPromptGuard", () => {
     return { handlers, pi };
   };
 
-  it("returns folded messages from the context event", () => {
+  it("returns folded messages from the context event", async () => {
     const { handlers, pi } = harness();
     registerPromptGuard(pi, new PromptGuard({ settings: () => settings({ maxPromptTokens: 5_000 }) }));
 
     const messages = conversation(40, 8000);
-    const out = handlers.get("context")!({ messages }, ctx());
+    const out = await handlers.get("context")!({ messages }, ctx());
 
     expect(out.messages).toBe(messages);
     expect(out.messages[2].content[0].text).toMatch(/^\[omitted: /);
   });
 
-  it("ignores a context event without a message array", () => {
+  it("ignores a context event without a message array", async () => {
     const { handlers, pi } = harness();
     registerPromptGuard(pi, new PromptGuard({ settings: () => settings() }));
 
-    expect(handlers.get("context")!({}, ctx())).toBeUndefined();
+    expect(await handlers.get("context")!({}, ctx())).toBeUndefined();
   });
 
-  it("calibrates from the whole prompt, cache included", () => {
+  it("calibrates from the whole prompt, cache included", async () => {
     const { handlers, pi } = harness();
     const guard = new PromptGuard({ settings: () => settings() });
     registerPromptGuard(pi, guard);
 
-    handlers.get("context")!({ messages: conversation(2, 4000) }, ctx());
+    await handlers.get("context")!({ messages: conversation(2, 4000) }, ctx());
     const predicted = guard.lastTokens!;
     handlers.get("turn_end")!({ message: { usage: { input: 1, cacheRead: predicted * 2 - 2, cacheWrite: 1, output: 5 } } }, ctx());
 
