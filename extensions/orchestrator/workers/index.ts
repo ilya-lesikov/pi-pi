@@ -301,12 +301,14 @@ const RESUME_AFTER_LIMIT = "[PI-PI] Your last request was rate-limited and is be
  * retry would have. Counts as the worker's one move, so a limit it hits again
  * stays with pi's retries.
  */
-export function resumeInPlace(manager: WorkerManager, record: WorkerRecord, retried: Set<string>): boolean {
+export const RESUME_AFTER_RENEWAL = "[PI-PI] Your last request was rejected because the provider login had expired; it has been renewed. Everything above is your own work — continue from where you stopped. Do not start over and do not repeat work you already finished.";
+
+export function resumeInPlace(manager: WorkerManager, record: WorkerRecord, retried: Set<string>, message = RESUME_AFTER_LIMIT): boolean {
   if (retried.has(record.id) || record.status !== "failed" || !manager.recovering(record.id)) return false;
   retried.add(record.id);
   getTracer()?.traceSubagent(record.id, "subagent_retried", { from: record.modelId, to: record.modelId });
   manager.endRecovery(record.id);
-  return manager.resume(record.id, RESUME_AFTER_LIMIT);
+  return manager.resume(record.id, message);
 }
 
 function systemPromptFor(spec: WorkerSpawnSpec, cwd: string): string {

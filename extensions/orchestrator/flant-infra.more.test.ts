@@ -1213,3 +1213,73 @@ describe("unregisterFlantProviders", () => {
     expect(() => mod.unregisterFlantProviders()).not.toThrow();
   });
 });
+
+describe("forceRefreshCodexOAuthToken", () => {
+  const codex = (dir: string) => JSON.parse(readFileSync(join(dir, "auth.json"), "utf-8"))["openai-codex"];
+  function writeCodex(dir: string, access = "chatgpt-live", refresh: string | null = "rt") {
+    mkdirSync(dir, { recursive: true });
+    const entry: Record<string, unknown> = { type: "oauth", access, accountId: "acct", expires: Date.now() + 9 * 86_400_000 };
+    if (refresh) entry.refresh = refresh;
+    writeFileSync(join(dir, "auth.json"), JSON.stringify({ "openai-codex": entry }), "utf-8");
+  }
+  // pi's registry: renews only a credential whose stored expiry has passed, as pi does.
+  function registry(dir: string, mint: () => string | null) {
+    const getApiKeyForProvider = vi.fn(async (provider: string) => {
+      const path = join(dir, "auth.json");
+      const data = JSON.parse(readFileSync(path, "utf-8"));
+      const entry = data[provider];
+      if (entry.expires > Date.now()) return entry.access;
+      const access = mint();
+      if (!access) throw new Error("OAuth refresh failed for openai-codex");
+      data[provider] = { ...entry, access, refresh: `${access}-rt`, expires: Date.now() + 10 * 86_400_000 };
+      writeFileSync(path, JSON.stringify(data), "utf-8");
+      return access;
+    });
+    return { getApiKeyForProvider };
+  }
+
+  it("renews a credential the server rejected while its stored expiry is days away", async () => {
+    const dir = makeTempDir();
+    writeCodex(dir);
+    const mod = await loadModule(dir);
+    const reg = registry(dir, () => "chatgpt-new");
+    mod.setModelRegistry(reg);
+
+    await expect(mod.forceRefreshCodexOAuthToken()).resolves.toEqual({ status: "rotated", token: "chatgpt-new" });
+    expect(reg.getApiKeyForProvider).toHaveBeenCalledWith("openai-codex");
+    expect(codex(dir)).toMatchObject({ access: "chatgpt-new", accountId: "acct", refresh: "chatgpt-new-rt" });
+  });
+
+  it("hands a request that failed before the renewal the renewed token without renewing again", async () => {
+    const dir = makeTempDir();
+    writeCodex(dir);
+    const mod = await loadModule(dir);
+    const reg = registry(dir, () => "chatgpt-new");
+    mod.setModelRegistry(reg);
+    const failedAt = Date.now() - 1_000;
+
+    await mod.forceRefreshCodexOAuthToken(failedAt);
+    await expect(mod.forceRefreshCodexOAuthToken(failedAt)).resolves.toEqual({ status: "rotated", token: "chatgpt-new" });
+    expect(reg.getApiKeyForProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up when the token it just renewed is rejected too", async () => {
+    const dir = makeTempDir();
+    writeCodex(dir);
+    const mod = await loadModule(dir);
+    const reg = registry(dir, () => "chatgpt-new");
+    mod.setModelRegistry(reg);
+
+    await mod.forceRefreshCodexOAuthToken();
+    await expect(mod.forceRefreshCodexOAuthToken(Date.now() + 1)).resolves.toEqual({ status: "failed" });
+    expect(reg.getApiKeyForProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails when the login itself is gone", async () => {
+    const dir = makeTempDir();
+    writeCodex(dir);
+    const mod = await loadModule(dir);
+    mod.setModelRegistry(registry(dir, () => null));
+    await expect(mod.forceRefreshCodexOAuthToken()).resolves.toEqual({ status: "failed" });
+  });
+});

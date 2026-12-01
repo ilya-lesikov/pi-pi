@@ -239,6 +239,85 @@ export async function refreshCodexOAuthToken(): Promise<string | null> {
   return null;
 }
 
+const CODEX_REJECTED_AGAIN_MS = 10 * 60_000;
+let codexForcedAt = 0;
+let codexForcedMint: string | null = null;
+let codexForcedInFlight: Promise<ForcedRefreshResult> | null = null;
+
+/**
+ * Renew the ChatGPT credential although its stored expiry is days away: OpenAI
+ * rejects a token early ("Your authentication token has expired", "invalidated
+ * oauth token") and pi, which renews only by that expiry, would keep sending it
+ * until the user logs in again. pi does the renewal itself — the stored expiry
+ * is cleared under its lock and pi's registry asked for the key — so the
+ * refresh grant and the account id stay pi's.
+ *
+ * `failedAt` is when the rejected request was made. A worker that failed on
+ * the old token after a renewal had already landed gets the new one; a token
+ * this renewal minted being rejected in turn means the login itself is gone.
+ */
+export async function forceRefreshCodexOAuthToken(failedAt: number = Date.now()): Promise<ForcedRefreshResult> {
+  if (codexForcedInFlight) return codexForcedInFlight;
+  codexForcedInFlight = (async (): Promise<ForcedRefreshResult> => {
+    const log = getLogger();
+    const authPath = join(resolveAgentDir(), "auth.json");
+    const entry = existsSync(authPath) ? readOAuthEntry<AnthropicOAuthCreds>(authPath, CODEX_PROVIDER) : undefined;
+    const current = typeof entry?.access === "string" ? entry.access : "";
+    if (!current) return { status: "failed" };
+    if (codexForcedMint && failedAt < codexForcedAt) return { status: "rotated", token: current };
+    // A token renewed moments ago and rejected at once says the login is gone,
+    // and renewing again would only spend another grant. One that served for a
+    // while before being rejected is a new rejection, renewed like the first.
+    if (codexForcedMint && current === codexForcedMint && Date.now() - codexForcedAt < CODEX_REJECTED_AGAIN_MS) {
+      log.warn({ s: "flant" }, "a freshly renewed chatgpt credential was rejected too; not renewing again");
+      return { status: "failed" };
+    }
+    if (Date.now() - codexForcedAt < FORCED_REFRESH_COOLDOWN_MS) return { status: "throttled" };
+    if (typeof entry?.refresh !== "string" || !entry.refresh || !modelRegistryRef?.getApiKeyForProvider) return { status: "failed" };
+    codexForcedAt = Date.now();
+    let cleared = false;
+    try {
+      const release = await lockfile.lock(authPath, {
+        stale: 10000,
+        retries: { retries: 10, factor: 2, minTimeout: 100, maxTimeout: 10000, randomize: true },
+      });
+      try {
+        const stored = JSON.parse(readFileSync(authPath, "utf-8")) as Record<string, any>;
+        const now = stored[CODEX_PROVIDER];
+        // Another process renewed it since: that token is the one to use.
+        if (now?.access && now.access !== current) {
+          codexForcedMint = now.access;
+          return { status: "rotated", token: now.access };
+        }
+        stored[CODEX_PROVIDER] = { ...now, expires: 0 };
+        writeFileSync(authPath, JSON.stringify(stored, null, 2) + "\n", "utf-8");
+        cleared = true;
+      } finally {
+        await release();
+      }
+    } catch (err: any) {
+      log.warn({ s: "flant", err: err?.message }, "could not mark the rejected chatgpt credential for renewal");
+      if (!cleared) return { status: "failed" };
+    }
+    try {
+      await modelRegistryRef.getApiKeyForProvider(CODEX_PROVIDER);
+    } catch (err: any) {
+      log.warn({ s: "flant", err: err?.message }, "renewing the rejected chatgpt credential failed");
+    }
+    const renewed = readOAuthEntry<AnthropicOAuthCreds>(authPath, CODEX_PROVIDER);
+    const token = typeof renewed?.access === "string" ? renewed.access : "";
+    if (!token || token === current || typeof renewed?.expires !== "number" || renewed.expires <= Date.now()) return { status: "failed" };
+    codexForcedMint = token;
+    log.info({ s: "flant" }, "renewed the chatgpt credential after a rejected request");
+    return { status: "rotated", token };
+  })();
+  try {
+    return await codexForcedInFlight;
+  } finally {
+    codexForcedInFlight = null;
+  }
+}
+
 export async function refreshCopilotOAuthToken(): Promise<string | null> {
   const log = getLogger();
   const authPath = join(resolveAgentDir(), "auth.json");

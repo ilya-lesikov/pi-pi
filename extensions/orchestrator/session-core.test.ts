@@ -10,6 +10,7 @@ import { createUsageTracker } from "./usage-tracker.js";
 import initExtension from "./index.js";
 import { listAgentDefinitions } from "./agents/registry.js";
 import { takenOverByFallback } from "./rate-limit-fallback.js";
+import { setModelRegistry } from "./flant-infra.js";
 import { attachHost } from "./notices.js";
 
 const ORCHESTRATOR_KEY = Symbol.for("pi-pi:orchestrator-initialized");
@@ -936,6 +937,101 @@ describe("session-first core", () => {
       vi.useRealTimers();
       resetRouting();
     }
+  });
+
+  describe("a ChatGPT login the server rejected before its stored expiry", () => {
+    const CODEX = "openai-codex/gpt-6-luna";
+    let agentDir = "";
+    const saved = process.env.PI_CODING_AGENT_DIR;
+    // Renewal is held off for a while after one, process-wide: each case runs
+    // further along the clock than the one before.
+    let shift = 0;
+    function setUp(mint: string | null) {
+      shift += 30 * 60_000;
+      const realNow = Date.now.bind(Date);
+      vi.spyOn(Date, "now").mockImplementation(() => realNow() + shift);
+      agentDir = mkdtempSync(join(tmpdir(), "pi-pi-codex-"));
+      process.env.PI_CODING_AGENT_DIR = agentDir;
+      const path = join(agentDir, "auth.json");
+      writeFileSync(path, JSON.stringify({ "openai-codex": { type: "oauth", access: "old", refresh: "rt", accountId: "a", expires: Date.now() + 9 * 86_400_000 } }));
+      setModelRegistry({
+        getApiKeyForProvider: async (provider: string) => {
+          const data = JSON.parse(readFileSync(path, "utf-8"));
+          if (data[provider].expires > Date.now()) return data[provider].access;
+          if (!mint) throw new Error("OAuth refresh failed for openai-codex");
+          data[provider] = { ...data[provider], access: mint, expires: Date.now() + 10 * 86_400_000 };
+          writeFileSync(path, JSON.stringify(data));
+          return mint;
+        },
+      });
+    }
+    const stored = () => JSON.parse(readFileSync(join(agentDir, "auth.json"), "utf-8"))["openai-codex"].access;
+    const cleanUp = () => {
+      vi.mocked(Date.now).mockRestore();
+      setModelRegistry(null);
+      if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = saved;
+      rmSync(agentDir, { recursive: true, force: true });
+    };
+
+    it("renews it and continues the main turn", async () => {
+      setUp("renewed");
+      try {
+        const pi = makePi();
+        const orchestrator = new Orchestrator(pi);
+        orchestrator.config = normalizeConfigDurations(getDefaultConfig());
+        registerEventHandlers(orchestrator);
+        const continuation = vi.spyOn(orchestrator, "queueContinuation").mockImplementation(() => {});
+        const ctx: any = { model: { provider: "openai-codex", id: "gpt-6-luna" }, ui: { notify: vi.fn() }, isIdle: () => true, abort: vi.fn() };
+        orchestrator.lastCtx = ctx;
+        await emit(pi, "turn_end", {
+          message: { stopReason: "error", errorMessage: "Your authentication token has expired. Please try refreshing it.", provider: "openai-codex", model: "gpt-6-luna", timestamp: Date.now(), content: [] },
+        }, ctx);
+        expect(stored()).toBe("renewed");
+        expect(continuation).toHaveBeenCalledWith(expect.stringContaining("ChatGPT login was renewed"));
+      } finally {
+        cleanUp();
+      }
+    });
+
+    it("tells the user to log in again when it cannot be renewed", async () => {
+      setUp(null);
+      try {
+        const pi = makePi();
+        const orchestrator = new Orchestrator(pi);
+        orchestrator.config = normalizeConfigDurations(getDefaultConfig());
+        registerEventHandlers(orchestrator);
+        const continuation = vi.spyOn(orchestrator, "queueContinuation").mockImplementation(() => {});
+        const notify = vi.fn();
+        const ctx: any = { model: { provider: "openai-codex", id: "gpt-6-luna" }, ui: { notify }, isIdle: () => true, abort: vi.fn() };
+        orchestrator.lastCtx = ctx;
+        await emit(pi, "turn_end", {
+          message: { stopReason: "error", errorMessage: "Encountered invalidated oauth token for user, failing request", provider: "openai-codex", model: "gpt-6-luna", timestamp: Date.now(), content: [] },
+        }, ctx);
+        expect(continuation).not.toHaveBeenCalled();
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining("/login"), "error");
+      } finally {
+        cleanUp();
+      }
+    });
+
+    it("renews it and resumes a worker in place", async () => {
+      setUp("renewed");
+      try {
+        const { orchestrator, sessions } = workerHarness({ lastError: () => "Your authentication token has expired. Please try refreshing it." });
+        orchestrator.registerAgents();
+        const record = orchestrator.workers!.spawn(workerSpec({ type: "task", model: CODEX }));
+        await flushWorkers();
+        sessions[0]!.finish("");
+        for (let i = 0; i < 20 && sessions[0]!.runs.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(stored()).toBe("renewed");
+        expect(sessions[0]!.runs).toHaveLength(2);
+        expect(sessions[0]!.runs[1]).toContain("login had expired");
+        expect(record.status).toBe("running");
+      } finally {
+        cleanUp();
+      }
+    });
   });
 
   it("reports a rate-limited worker failed when it kept pi's retries and still could not move", async () => {

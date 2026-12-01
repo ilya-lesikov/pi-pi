@@ -1,5 +1,5 @@
 import type { Orchestrator } from "./orchestrator.js";
-import { isClaudeSubInUse, loadRoutingSettings, probeSubscriptionCleared, reviveSubscriptionCredential } from "./flant-infra.js";
+import { CODEX_PROVIDER, forceRefreshCodexOAuthToken, isClaudeSubInUse, loadRoutingSettings, probeSubscriptionCleared, reviveSubscriptionCredential } from "./flant-infra.js";
 import { LLM_API_PROVIDER, clearPauses, describePauseKey, isSlotRef, pinnedRoleSpecs, getPause, isPaused, nextPauseMs, pause, pauseKeyForSpec, refusalFallbackSpec, resolveSpec, routeOfConcrete, routePauseKey, splitSpec, unpause, slotRefOfSpec, type Pause } from "./routing.js";
 import { isSubscriptionRouted } from "./usage-tracker.js";
 import { getLogger } from "./log.js";
@@ -23,6 +23,32 @@ export function isRateLimitError(message?: string): boolean {
 export function isAuthError(message?: string): boolean {
   return typeof message === "string"
     && /\b401\b|\b403\b|authentication_error|permission_error|has been revoked|invalid[ _-]?(api[ _-]?key|token)|unauthorized/i.test(message);
+}
+
+/**
+ * The ChatGPT subscription refused its credential. OpenAI rejects a token days
+ * before its stored expiry, and pi's openai-codex provider words that in its
+ * own sentences rather than a status, so none of it reads as a 401 here.
+ */
+export function isCodexCredentialRejection(spec: string | undefined, message?: string): boolean {
+  return typeof spec === "string" && spec.startsWith(`${CODEX_PROVIDER}/`) && typeof message === "string"
+    && /authentication token (?:has )?expired|token[_ ]expired|invalidated oauth token|refresh_token_(?:reused|invalidated|expired)|\b401\b|unauthorized/i.test(message);
+}
+
+/**
+ * Renews a rejected ChatGPT credential so the request can be sent again.
+ * Returns whether it was renewed; when it could not be, the user is told to
+ * log in again, since every request on it fails until they do.
+ */
+export async function recoverCodexCredential(ctx: any, failedAt?: number): Promise<boolean> {
+  const result = await forceRefreshCodexOAuthToken(failedAt);
+  if (result.status === "rotated") return true;
+  if (result.status === "failed") {
+    notice(ctx, "The ChatGPT subscription rejected its login and it could not be renewed. Run /login \u2192 ChatGPT Plus/Pro to sign in again.", "error");
+  } else {
+    notice(ctx, "The ChatGPT login was rejected moments after a renewal; not retrying automatically. Send a message to try again.", "warning");
+  }
+  return false;
 }
 
 /**

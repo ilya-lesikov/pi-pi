@@ -1009,3 +1009,16 @@ describe("pause-based rate-limit fallback", () => {
     expect(orchestrator.subSwitchBackTimer).toBeNull();
   });
 });
+
+describe("isCodexCredentialRejection", () => {
+  it("knows the ChatGPT subscription's own ways of refusing its credential", async () => {
+    const { isCodexCredentialRejection } = await import("./rate-limit-fallback.js");
+    const codex = "openai-codex/gpt-6-luna";
+    expect(isCodexCredentialRejection(codex, "Your authentication token has expired. Please try refreshing it.")).toBe(true);
+    expect(isCodexCredentialRejection(codex, "Encountered invalidated oauth token for user, failing request")).toBe(true);
+    expect(isCodexCredentialRejection(codex, "401 Unauthorized")).toBe(true);
+    expect(isCodexCredentialRejection(codex, "429 Too Many Requests")).toBe(false);
+    expect(isCodexCredentialRejection("anthropic/claude-opus-4-8", "Your authentication token has expired.")).toBe(false);
+    expect(isCodexCredentialRejection(undefined, "401")).toBe(false);
+  });
+});

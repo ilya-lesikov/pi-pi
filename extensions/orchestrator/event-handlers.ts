@@ -27,7 +27,7 @@ import { registerImageShrink } from "./image-shrink.js";
 import { checkDuplicateExtensions } from "./duplicate-extension-guard.js";
 import { ensureProvisionDirOnPath, ensureServerForFile, provisionEagerTools } from "./provision/session.js";
 import { installConsoleGuard } from "./console-guard.js";
-import { claimWorkerTakeover, clearAllPauses, demoteUnusableSubscription, handleMainAuthFailure, handleMainRateLimit, handleMainRefusal, handleSubagentAuthFailure, handleSubagentRateLimit, handleSubscriptionRouteOutage, isAuthError, isModelRefusal, isPolicyBlockError, isRateLimitError, retryHintMs, takeOverMainRateLimit, takeOverWorkerRateLimit, takenOverByFallback } from "./rate-limit-fallback.js";
+import { claimWorkerTakeover, clearAllPauses, isCodexCredentialRejection, recoverCodexCredential, demoteUnusableSubscription, handleMainAuthFailure, handleMainRateLimit, handleMainRefusal, handleSubagentAuthFailure, handleSubagentRateLimit, handleSubscriptionRouteOutage, isAuthError, isModelRefusal, isPolicyBlockError, isRateLimitError, retryHintMs, takeOverMainRateLimit, takeOverWorkerRateLimit, takenOverByFallback } from "./rate-limit-fallback.js";
 import { adjudicateCheckIn, adjudicateContinuation } from "./continuation-adjudicator.js";
 import { registerTasks } from "./tasks/index.js";
 import { registerBashGuard } from "./bash-guard.js";
@@ -37,7 +37,7 @@ import { registerQuestionHooks } from "./ask/deferred.js";
 import { registerSystemPromptGuard } from "./system-prompt-guard.js";
 import { LspManager } from "./lsp/manager.js";
 import { editDiagnostics, registerLspTool, registerLspWarmup } from "./lsp/tool.js";
-import { createWorkers, registerWorkerToolsFor, resumeInPlace, resumeOnNewRouting, WORKER_MESSAGE_TYPE, type WorkerHooks, recoveringWorkers } from "./workers/index.js";
+import { createWorkers, registerWorkerToolsFor, RESUME_AFTER_RENEWAL, resumeInPlace, resumeOnNewRouting, WORKER_MESSAGE_TYPE, type WorkerHooks, recoveringWorkers } from "./workers/index.js";
 import { pruneTranscripts, transcriptRoots } from "./workers/transcripts.js";
 import { HOLD_IDLE_MS, unfinishedSummary, type HoldOutcome } from "./workers/hold.js";
 import { registerWorkerUi } from "./workers/ui.js";
@@ -638,6 +638,10 @@ async function recoverWorkerFromProvider(orchestrator: Orchestrator, record: Wor
     moved = true;
   } else if (isProviderOutage(error)) {
     moved = await handleSubscriptionRouteOutage(orchestrator, ctx, record.modelId, "subagent");
+  } else if (isCodexCredentialRejection(record.modelId, error)) {
+    if (!await recoverCodexCredential(ctx, record.settledAt)) return false;
+    const workers = orchestrator.workers;
+    return !!workers && resumeInPlace(workers, record, orchestrator.retriedSubagentIds, RESUME_AFTER_RENEWAL);
   } else if (isAuthError(error)) {
     await handleSubagentAuthFailure(orchestrator, ctx, record.modelId);
     moved = true;
@@ -922,8 +926,9 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
     // whole conversation on a cold cache from inside a tool-call chain. Not
     // after a provider failure, which the handlers below route themselves:
     // restoring first could move the session back onto the failed model.
+    const codexRejected = message?.stopReason === "error" && isCodexCredentialRejection(mainSpecOf(message, ctx), message?.errorMessage);
     const providerFailure = message?.stopReason === "error"
-      && (isRateLimitError(message?.errorMessage) || isProviderOutage(message?.errorMessage) || isAuthError(message?.errorMessage));
+      && (codexRejected || isRateLimitError(message?.errorMessage) || isProviderOutage(message?.errorMessage) || isAuthError(message?.errorMessage));
     if (!providerFailure) await orchestrator.restoreMainRouting(ctx);
     // A turn that ended on a question waits for the user: nothing holds it or continues it.
     if (await orchestrator.questions.turnEnded(ctx, message)) return;
@@ -934,6 +939,13 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
     if (message?.stopReason === "error" && isProviderOutage(message?.errorMessage)) {
       const spec = mainSpecOf(message, ctx);
       if (spec && await handleSubscriptionRouteOutage(orchestrator, ctx, spec, "main")) return;
+    }
+    if (codexRejected) {
+      if (await recoverCodexCredential(ctx, message?.timestamp)) {
+        notice(ctx, "The ChatGPT login was rejected and has been renewed; continuing.", "info");
+        orchestrator.queueContinuation("[PI-PI] The ChatGPT login was renewed after a rejected request. Continue the current request.");
+      }
+      return;
     }
     if (message?.stopReason === "error" && isAuthError(message?.errorMessage)) {
       await handleMainAuthFailure(orchestrator, ctx, mainSpecOf(message, ctx));
