@@ -394,6 +394,16 @@ describe("affordance-aligned evidence gates", () => {
     // Absent evidence must be reportable, not silently treated as support.
     expect(r).toMatch(/absent, weak, or merely asserted/i);
   });
+
+  // A read-only reviewer called a test "deterministically pinned" that caught
+  // the regression 0 times in 20: endorsing a test is a claim only a run makes.
+  it("makes the reviewer disclose that test discrimination was not executed", () => {
+    const r = createReviewerAgent(gptEntry).prompt;
+    expect(r).toContain("- TESTS:");
+    expect(r).toMatch(/discrimination was NOT verified by execution/);
+    expect(r).toMatch(/mutation-check \(break the behaviour, watch the test fail\)/);
+    expect(r).toMatch(/Never phrase an unexecuted judgement about a test as verified/);
+  });
 });
 
 describe("advisor anti-sycophancy", () => {
