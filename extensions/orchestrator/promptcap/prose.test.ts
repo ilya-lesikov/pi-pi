@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
-import { PromptGuard, registerPromptGuard, type SummaryStore } from "./guard.js";
+import { PromptGuard, registerPromptGuard, setTwinTools, type SummaryStore } from "./guard.js";
 import { ambiguousKeys, applySummaries, chooseSpans, chunksOf, messageKey, PROSE_SUMMARY_TYPE, SPAN_TOKENS, summariesOnBranch, type ProseSummary } from "./prose.js";
 import { proseLimitsFor } from "./limits.js";
 import { messagesBytes } from "./estimate.js";
@@ -522,6 +522,23 @@ describe("a twin's copied conversation", () => {
     }
     return out;
   };
+
+  it("is sized with the main agent's tools, and never summarized", async () => {
+    const { handlers, pi } = harness();
+    const complete = vi.fn(async () => "summary");
+    const guard = new PromptGuard({ settings: () => settings(), complete });
+    registerPromptGuard(pi, guard);
+    const copied: AgentMessage[] = chat(12, 30_000);
+    const twin: AgentMessage[] = [...structuredClone(copied), user("[PI-PI] You are a twin: task", 99), reply("x")];
+    const twinCtx = { model: { provider: "anthropic", id: "claude-opus-4-8" }, getSystemPrompt: () => "system", getContextUsage: () => ({ contextWindow: 200_000 }) };
+
+    await handlers.get("context")!({ messages: twin }, twinCtx);
+    const without = guard.lastTokens!;
+    setTwinTools(pi, [{ name: "Agent", description: "d".repeat(40_000), parameters: {} }]);
+    await handlers.get("context")!({ messages: twin }, twinCtx);
+    expect(guard.lastTokens! - without).toBeGreaterThan(9_000);
+    expect(complete).not.toHaveBeenCalled();
+  });
 
   it("goes out exactly as the main agent sent it, while what the twin adds is folded", async () => {
     const { handlers, pi } = harness();

@@ -546,10 +546,16 @@ export function registerPromptGuard(pi: ExtensionAPI, guard: PromptGuard): void 
     // A twin's copy of the main agent's conversation went out folded already,
     // and the cache holds it as it went: only what the twin adds is folded.
     const frozen = frozenPrefix(messages);
-    const tools = activeTools(pi);
-    const folded = guard.apply(frozen ? messages.slice(frozen) : messages, ctx, tools, messages.slice(0, frozen));
-    await guard.foldProse(folded, ctx, requestTools(pi));
-    return { messages: (frozen ? [...messages.slice(0, frozen), ...folded] : folded) as any };
+    if (!frozen) {
+      const folded = guard.apply(messages, ctx, activeTools(pi));
+      await guard.foldProse(folded, ctx, requestTools(pi));
+      return { messages: folded as any };
+    }
+    // A twin sends the main agent's tool block, which its own registry only
+    // partly holds. It summarizes no prose: its copy may not change, and what
+    // it adds on a short task is not worth a summary request.
+    const folded = guard.apply(messages.slice(frozen), ctx, twinTools.get(pi) ?? activeTools(pi), messages.slice(0, frozen));
+    return { messages: [...messages.slice(0, frozen), ...folded] as any };
   });
 
   pi.on("session_before_compact", (event: any, ctx: any) => guard.compaction(event, ctx) as any);
@@ -590,6 +596,13 @@ let appliedRetention: string | null = null;
  * a summary request sharing the session's cached prompt has to match it to the
  * byte, and tools come before every message.
  */
+const twinTools = new WeakMap<ExtensionAPI, ToolShape[]>();
+
+/** The tools a twin's requests carry: the main agent's, which its registry does not hold. */
+export function setTwinTools(pi: ExtensionAPI, tools: ToolShape[]): void {
+  twinTools.set(pi, tools);
+}
+
 export function requestTools(pi: ExtensionAPI): ToolShape[] {
   if (typeof pi.getAllTools !== "function") return [];
   const all = new Map(pi.getAllTools().map((tool) => [tool.name, tool]));

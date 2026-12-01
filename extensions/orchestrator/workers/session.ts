@@ -12,6 +12,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { registerBashGuard } from "../bash-guard.js";
+import { setTwinTools } from "../promptcap/guard.js";
 import { SCHEDULER_PREFIX } from "./scheduler.js";
 import { shapeTwinTools, twinSeed } from "./twin.js";
 import type { WorkerFinding, WorkerResult, WorkerSession, WorkerSessionHooks, WorkerSpawnSpec } from "./types.js";
@@ -63,7 +64,14 @@ export function createChildSessionFactory(env: ChildSessionEnv) {
         // Last, so nothing changes it after: pi would add its own lines to a
         // prompt it builds, and the cache holds the main agent's as it went.
         ...(fork
-          ? [{ name: "pi-pi-worker-twin", hidden: true, factory: (pi: ExtensionAPI) => pi.on("before_agent_start", () => ({ systemPrompt: fork.systemPrompt })) }]
+          ? [{
+            name: "pi-pi-worker-twin",
+            hidden: true,
+            factory: (pi: ExtensionAPI) => {
+              setTwinTools(pi, fork.tools);
+              pi.on("before_agent_start", () => ({ systemPrompt: fork.systemPrompt }));
+            },
+          }]
           : []),
       ],
       systemPromptOverride: () => env.systemPrompt(spec),

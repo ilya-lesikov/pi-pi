@@ -49,7 +49,7 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
     parameters: Type.Object({
       subagent_type: subagentType,
       description: Type.String({ description: "A short (3-5 word) description of the task (shown in UI)." }),
-      prompt: Type.String({ description: "The task for the worker. It starts with an empty context: state everything it needs." }),
+      prompt: Type.String({ description: "The task for the worker. Without fork it starts with an empty context: state everything it needs." }),
       skills: Type.Optional(Type.Array(Type.String(), { description: "Skill names to preload into the worker's prompt. Only skills marked as usable by subagents in your skills catalog are accepted." })),
       fork: Type.Optional(Type.Boolean({ description: "Start a twin: a copy of your conversation on your model, for a short follow-up in ground you already covered. task and explore only; prompt is just the task." })),
       notify: Type.Optional(Type.Union([Type.Literal("wake"), Type.Literal("silent")], { description: "\"wake\" (default): its result starts a turn if you are idle. \"silent\": the result waits for your next turn (outside the terminal it arrives in the current one, like \"wake\")." })),

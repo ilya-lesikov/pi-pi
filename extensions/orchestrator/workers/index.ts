@@ -374,9 +374,10 @@ function prepareSpawn(orchestrator: Orchestrator, hooks: WorkerHooks, params: { 
     const refusal = forkRefusal(orchestrator.lastRequest, type);
     if (refusal) return refusal;
     const fork = orchestrator.lastRequest!;
-    // Only what was asked for: the copied conversation already carries what
-    // the main agent loaded, and the instruction is read again on every step.
-    const preload = hooks.preloadSkills(params.skills);
+    // The code rules only when the copied conversation does not already hold
+    // them whole: the instruction is read again on every step of the twin.
+    const holdsRules = JSON.stringify(fork.messages).includes('<skill name=\\"pp-code-rules\\"');
+    const preload = holdsRules ? hooks.preloadSkills(params.skills) : preloadFor(hooks, type, params.skills);
     if (typeof preload === "string") return preload;
     return {
       type,

@@ -328,27 +328,32 @@ describe("session-first core", () => {
         cwd: orchestrator.cwd,
         model: { provider: "anthropic", id: "claude-opus-4-8", contextWindow: 1_000_000 },
         getSystemPrompt: () => "MAIN",
-        getContextUsage: () => ({ contextWindow: 1_000_000 }),
+        getContextUsage: () => ({ contextWindow: 1_000_000, tokens: 1_234 }),
         ui: { notify: vi.fn() },
         sessionManager: {},
       };
       return { pi, orchestrator, ctx };
     };
     // As pi runs them: every handler in order, each on what the one before returned.
-    const sendRequest = async (pi: any, messages: any[], ctx: any) => {
+    const sendRequest = async (pi: any, messages: any[], ctx: any, after?: (messages: any[]) => void) => {
       let current = structuredClone(messages);
       for (const handler of pi.handlers.get("context") ?? []) {
         const out = await handler({ type: "context", messages: current }, ctx);
         if (out?.messages) current = out.messages;
       }
+      after?.(current);
       return current;
     };
 
     it("keeps the request as it finally went out, and starts a twin from it on the main model", async () => {
       const { pi, orchestrator, ctx } = setup();
-      const sent = await sendRequest(pi, [{ role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 }], ctx);
+      // An extension after pi-pi that edits the request in place edits what goes out.
+      const sent = await sendRequest(pi, [{ role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 }], ctx, (messages) => {
+        messages.splice(0, 1, { role: "user", content: [{ type: "text", text: "sanitized" }], timestamp: 1 });
+      });
       expect(orchestrator.lastRequest).toMatchObject({ systemPrompt: "MAIN", model: "anthropic/claude-opus-4-8", thinking: "xhigh", window: 1_000_000 });
       expect(orchestrator.lastRequest!.messages).toEqual(sent);
+      expect(JSON.stringify(orchestrator.lastRequest!.messages)).toContain("sanitized");
       expect(orchestrator.lastRequest!.tools.map((tool) => tool.name)).toEqual(["Agent", "read"]);
 
       const { result, spawned } = await spawnThroughTool(pi, orchestrator, { subagent_type: "task", description: "fix review", prompt: "fix the two findings", fork: true }, ctx);
@@ -356,6 +361,15 @@ describe("session-first core", () => {
       expect(spawned[0]).toMatchObject({ type: "task", model: "anthropic/claude-opus-4-8", thinking: "xhigh" });
       expect(spawned[0].fork).toBe(orchestrator.lastRequest);
       expect(spawned[0].prompt).toMatch(/^\[PI-PI\] You are a twin[\s\S]*fix the two findings/);
+      // The copy does not hold the code rules, so the task twin is given them.
+      expect(spawned[0].prompt).toContain('<skill name="pp-code-rules"');
+    });
+
+    it("does not give a twin the code rules its copied conversation already holds", async () => {
+      const { pi, orchestrator, ctx } = setup();
+      await sendRequest(pi, [{ role: "user", content: [{ type: "text", text: '<skill name="pp-code-rules" source="bundled">rules</skill>' }], timestamp: 1 }], ctx);
+      const { spawned } = await spawnThroughTool(pi, orchestrator, { subagent_type: "task", description: "d", prompt: "p", fork: true }, ctx);
+      expect(spawned[0].prompt).not.toContain('<skill name="pp-code-rules"');
     });
 
     it("refuses a twin of a reviewer, and one before any request", async () => {
@@ -369,6 +383,13 @@ describe("session-first core", () => {
       const advisor = await spawnThroughTool(pi, orchestrator, { subagent_type: "advisor_claude-fable_high", description: "d", prompt: "p", fork: true }, ctx);
       expect(advisor.result.isError).toBe(true);
       expect(advisor.result.content[0].text).toMatch(/only for task and explore/);
+    });
+
+    it("sizes the main agent's prompt from pi when prompt folding is off", async () => {
+      const { pi, orchestrator, ctx } = setup();
+      orchestrator.promptGuard = null;
+      await sendRequest(pi, [{ role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 }], ctx);
+      expect(orchestrator.lastRequest!.tokens).toBe(1_234);
     });
   });
 
@@ -1912,7 +1933,7 @@ describe("session-first core", () => {
         expect(prompt).toContain('Task workers get skills: ["pp-code-rules"] on their own;');
         orchestrator.config.skills.loadBundled = false;
         const without = renderGenericPrompt(orchestrator, { cwd: project, model: { provider: "test", id: "model" } } as any, ["Agent", "load_skill"]);
-        expect(without).not.toContain("Pass skills:");
+        expect(without).not.toContain("Task workers get skills:");
       } finally {
         rmSync(project, { recursive: true, force: true });
       }

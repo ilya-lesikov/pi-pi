@@ -1070,16 +1070,19 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
   // prefix the provider already holds.
   pi.on("context", (event: any, ctx: any) => {
     if (!Array.isArray(event?.messages)) return;
-    orchestrator.lastContextMessages = event.messages.slice();
+    // The array itself, not a copy: pi hands each request a private clone, and
+    // an extension after this one that edits it in place edits what is sent.
+    orchestrator.lastContextMessages = event.messages;
     const model = ctx?.model;
+    const usage = ctx?.getContextUsage?.();
     orchestrator.lastRequest = {
       systemPrompt: typeof ctx?.getSystemPrompt === "function" ? ctx.getSystemPrompt() : "",
       messages: orchestrator.lastContextMessages,
       tools: requestTools(pi),
       model: model ? `${model.provider}/${model.id}` : "",
       thinking: typeof pi.getThinkingLevel === "function" ? pi.getThinkingLevel() : "off",
-      tokens: orchestrator.promptGuard?.lastTokens ?? undefined,
-      window: ctx?.getContextUsage?.()?.contextWindow ?? model?.contextWindow,
+      tokens: orchestrator.promptGuard?.lastTokens ?? (typeof usage?.tokens === "number" ? usage.tokens : undefined),
+      window: usage?.contextWindow ?? model?.contextWindow,
     };
   });
 }
