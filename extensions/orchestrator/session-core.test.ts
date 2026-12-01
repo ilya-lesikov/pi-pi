@@ -1856,6 +1856,34 @@ describe("session-first core", () => {
       }
     });
 
+    it("always preloads the code rules into a task worker, once, and goes without them only where they are not in use", async () => {
+      const { project, pi, orchestrator } = setup();
+      setCatalog(["openai-codex/gpt-6-astra-pro"]);
+      try {
+        orchestrator.config.agents.subagents.simple.task.model = "gpt/astra:pro";
+        orchestrator.config.agents.subagents.simple.explore.model = "gpt/astra:pro";
+        orchestrator.registerAgents(true);
+        registerEventHandlers(orchestrator);
+        const ctx = { cwd: project, model: { provider: "test", id: "model" }, ui: { notify: vi.fn() }, sessionManager: {} };
+        const rules = (prompt: string) => prompt.split('<skill name="pp-code-rules"').length - 1;
+        const plain = await spawnThroughTool(pi, orchestrator, { subagent_type: "task", description: "d", prompt: "Do it." }, ctx);
+        expect(rules(plain.spawned[0].prompt)).toBe(1);
+        const named = await spawnThroughTool(pi, orchestrator, { subagent_type: "task", description: "d", prompt: "Do it.", skills: ["code-rules", "shared-rules"] }, ctx);
+        expect(rules(named.spawned[0].prompt)).toBe(1);
+        expect(named.spawned[0].prompt).toContain("Rule for everyone.");
+        const explore = await spawnThroughTool(pi, orchestrator, { subagent_type: "explore", description: "d", prompt: "Look." }, ctx);
+        expect(explore.spawned[0].prompt).toBe("Look.");
+        const refused = await spawnThroughTool(pi, orchestrator, { subagent_type: "task", description: "d", prompt: "p", skills: ["main-flow"] }, ctx);
+        expect(refused.result.content[0].text).toContain('Skill "main-flow" is written for the main agent');
+        orchestrator.config.skills.loadBundled = false;
+        const without = await spawnThroughTool(pi, orchestrator, { subagent_type: "task", description: "d", prompt: "Do it." }, ctx);
+        expect(without.spawned[0].prompt).toBe("Do it.");
+      } finally {
+        resetRouting();
+        rmSync(project, { recursive: true, force: true });
+      }
+    });
+
     it("marks shareable skills in the catalog", () => {
       const { project, orchestrator } = setup();
       try {

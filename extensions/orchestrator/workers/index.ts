@@ -374,7 +374,11 @@ function prepareSpawn(orchestrator: Orchestrator, hooks: WorkerHooks, params: { 
   if (definition.ref && !catalogHas(definition.model)) {
     return `${type} has no model to run on right now (${definition.ref}):\n${resolveRef(definition.ref).steps.join("\n")}\nPick another subagent, or fix routing in /pp › Settings › Providers.`;
   }
-  const preload = hooks.preloadSkills(params.skills);
+  // A task worker always writes under the code rules. Where they are not in
+  // use (turned off, or replaced by nothing shareable) it goes without them.
+  const skills = params.skills ?? [];
+  let preload = type === "task" && Array.isArray(skills) ? hooks.preloadSkills([...skills, "pp-code-rules"]) : undefined;
+  if (preload === undefined || typeof preload === "string") preload = hooks.preloadSkills(params.skills);
   if (typeof preload === "string") return preload;
   const prompt = [...preload, String(params.prompt ?? "")].join("\n\n");
   return {
