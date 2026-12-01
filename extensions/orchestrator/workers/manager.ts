@@ -47,6 +47,9 @@ export type WaitOutcome =
 
 const WRAP_UP = "[PI-PI] Your parent asked you to stop. Finish now: call submit_result with what you have (status \"partial\" if the work is incomplete) and end your turn.";
 const SUBMIT_REMINDER = "[PI-PI] You ended without calling submit_result. Call it now with your final summary and body; do not redo any work.";
+// A twin has the main agent's tools, so no submit_result: its final message is its result.
+const TWIN_WRAP_UP = "[PI-PI] Your parent asked you to stop. Finish now: end your turn with your result as your final message, saying what is incomplete.";
+const TWIN_REMINDER = "[PI-PI] You ended without a result. Reply now with your result as your final message; do not redo any work.";
 const CONTINUE_STALLED = "[PI-PI] Your last model request hung without a response and was abandoned. Continue exactly where you left off; do not redo finished work.";
 // A provider that hangs every request is not going to answer the third one either.
 const MAX_STALE_RETRIES = 2;
@@ -295,7 +298,7 @@ export class WorkerManager {
       this.clearQuestion(record, live);
       resolve(undefined);
     }
-    live.session?.steer(WRAP_UP);
+    live.session?.steer(record.spec.fork ? TWIN_WRAP_UP : WRAP_UP);
     live.stopTimer = setTimeout(() => {
       live.stopTimer = undefined;
       if (ACTIVE_STATUSES.has(record.status)) this.kill(record.id, reason);
@@ -534,7 +537,7 @@ export class WorkerManager {
       // Only a schema the parent consumes, or an answer with no text at all, is
       // worth another turn; otherwise the final text stands in for the result.
       if (!record.result && !live.settledStatus && (record.spec.resultSchema || !session.lastAssistantText().trim())) {
-        if (!await run(SUBMIT_REMINDER) || !await ranThrough()) return;
+        if (!await run(record.spec.fork ? TWIN_REMINDER : SUBMIT_REMINDER) || !await ranThrough()) return;
       }
       if (!record.result) {
         const text = session.lastAssistantText().trim() || record.lastText.trim();

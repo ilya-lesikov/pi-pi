@@ -23,6 +23,7 @@ import type { PromptGuard } from "./promptcap/guard.js";
 import type { LspManager } from "./lsp/manager.js";
 import { getLogger } from "./log.js";
 import { notice, report } from "./notices.js";
+import type { ForkSnapshot } from "./workers/twin.js";
 
 function isEnabled(value: { enabled?: boolean } | undefined): boolean {
   return value?.enabled !== false;
@@ -97,6 +98,8 @@ export class Orchestrator {
   pendingContinuations = new Map<string, { invisible: boolean }>();
   /** Messages of the most recent LLM call, replayed by the continuation check. */
   lastContextMessages: any[] = [];
+  /** The most recent LLM call as it went out, from which a twin starts. */
+  lastRequest: ForkSnapshot | null = null;
   /** Set once the session registers one; the footer and the menu read its sizing. */
   promptGuard: PromptGuard | null = null;
   /**

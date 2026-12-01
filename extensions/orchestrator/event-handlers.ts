@@ -10,7 +10,7 @@ import { registerExaTools } from "./exa.js";
 import { registerAstSearchTool } from "./ast-search.js";
 import { injectBillingHeader, registerBillingHook } from "./billing-spoof.js";
 import { OMISSION_INSTRUCTION, registerRecallTools } from "./promptcap/recall.js";
-import { PromptGuard, registerPromptGuard } from "./promptcap/guard.js";
+import { PromptGuard, registerPromptGuard, requestTools } from "./promptcap/guard.js";
 import { fileRatioStore } from "./promptcap/ratios.js";
 import { PROSE_SUMMARY_TYPE, summariesOnBranch } from "./promptcap/prose.js";
 import { completeAsSession } from "./one-shot.js";
@@ -164,18 +164,26 @@ function resetRequestActivity(orchestrator: Orchestrator): void {
 // sees. A name that resolves to nothing, or to guidance written for the main
 // agent, blocks the spawn: a worker started without the rules it was promised
 // would follow none of them and say nothing.
+/** Why skill `name` cannot go to a subagent, or undefined when it can. */
+function shareRefusal(set: ReturnType<typeof currentSkillSet>, name: string): string | undefined {
+  const shareable = set.catalog.filter((skill) => skill.audience === "any").map((skill) => skill.name);
+  const skill = set.byName.get(name) ?? set.byName.get(set.aliases.get(name) ?? "");
+  if (!skill) return `Unknown skill "${name}". Skills a subagent can use: ${shareable.join(", ") || "none"}.`;
+  if (skill.audience !== "any") return `Skill "${name}" is written for the main agent and cannot be given to a subagent; inline what the subagent needs instead. Skills a subagent can use: ${shareable.join(", ") || "none"}.`;
+  return undefined;
+}
+
 export function preloadSkillsForSpawn(orchestrator: Orchestrator, requested: unknown): string[] | string {
   if (requested === undefined || requested === null) return [];
   if (!Array.isArray(requested) || requested.some((name) => typeof name !== "string")) return "skills must be an array of skill names.";
   const set = currentSkillSet(orchestrator);
-  const shareable = set.catalog.filter((skill) => skill.audience === "any").map((skill) => skill.name);
   const documents: string[] = [];
   // Two names for one skill (pi-pi's and its replacement's) give it once.
   const given = new Set<unknown>();
   for (const name of [...new Set(requested as string[])]) {
+    const refusal = shareRefusal(set, name);
+    if (refusal) return refusal;
     const skill = set.byName.get(name) ?? set.byName.get(set.aliases.get(name) ?? "");
-    if (!skill) return `Unknown skill "${name}". Skills a subagent can use: ${shareable.join(", ") || "none"}.`;
-    if (skill.audience !== "any") return `Skill "${name}" is written for the main agent and cannot be given to a subagent; inline what the subagent needs instead. Skills a subagent can use: ${shareable.join(", ") || "none"}.`;
     if (given.has(skill)) continue;
     given.add(skill);
     documents.push(loadSkill(set, name).document);
@@ -267,7 +275,7 @@ function codeRulesSkill(set: ReturnType<typeof currentSkillSet>): string | undef
   return skill?.audience === "any" ? skill.name : undefined;
 }
 
-export function registerLoadSkill(pi: ExtensionAPI, orchestrator: Pick<Orchestrator, "cwd" | "config" | "lastCtx">): void {
+export function registerLoadSkill(pi: ExtensionAPI, orchestrator: Pick<Orchestrator, "cwd" | "config" | "lastCtx">, subagent = false): void {
   pi.registerTool({
     name: "load_skill",
     label: "Load Skill",
@@ -278,7 +286,13 @@ export function registerLoadSkill(pi: ExtensionAPI, orchestrator: Pick<Orchestra
     parameters: Type.Object({ name: Type.String({ description: "Skill name from the available-skills catalog." }) }),
     async execute(_id, params) {
       try {
-        const loaded = loadSkill(currentSkillSet(orchestrator), params.name);
+        const set = currentSkillSet(orchestrator);
+        // A subagent's tool list is the main agent's when it is a twin, and the
+        // guidance written for the main agent would have it ask the user and
+        // spawn workers it cannot.
+        const refusal = subagent ? shareRefusal(set, params.name) : undefined;
+        if (refusal) throw new Error(refusal);
+        const loaded = loadSkill(set, params.name);
         return {
           content: [{ type: "text" as const, text: loaded.document }],
           details: { name: loaded.skill.name, source: loaded.skill.layer, path: loaded.skill.base.filePath, ...(loaded.alias ? { alias: loaded.alias } : {}) },
@@ -420,11 +434,6 @@ function registerLifecycle(orchestrator: Orchestrator): void {
     orchestrator.mainTurnLastActivity = Date.now();
   });
   pi.on("message_update", () => { orchestrator.mainTurnLastActivity = Date.now(); });
-  // The exact messages the turn ran with, so a continuation check can replay it
-  // against the same prompt prefix instead of a reconstruction.
-  pi.on("context", (event: any) => {
-    if (Array.isArray(event?.messages)) orchestrator.lastContextMessages = event.messages.slice();
-  });
 }
 
 type PromptcapState = Pick<Orchestrator, "pi" | "config" | "lastCtx" | "promptGuard">;
@@ -513,7 +522,7 @@ export function registerWorkerExtension(orchestrator: Orchestrator, pi: Extensio
     getSessionFile: () => rootSession()?.getSessionFile(),
     getSessionManager: () => rootSession()?.getSessionManager?.(),
   });
-  registerLoadSkill(pi, orchestrator);
+  registerLoadSkill(pi, orchestrator, true);
   registerSubagentPromptcap(pi, config);
   registerImageShrink(pi, () => config.images);
   registerLspTool(pi, () => orchestrator.lsp);
@@ -745,6 +754,7 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
     orchestrator.modelSwitchPollTimer = null;
     orchestrator.resetContinuation();
     orchestrator.lastContextMessages = [];
+    orchestrator.lastRequest = null;
     resetRequestActivity(orchestrator);
     (globalThis as any)[Symbol.for("pi-pi:root-session-source")] = {
       getSessionFile: () => ctx.sessionManager?.getSessionFile?.(),
@@ -1053,5 +1063,23 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
       orchestrator.resetContinuation();
       delete (globalThis as any)[Symbol.for("pi-pi:root-session-source")];
     }
+  });
+
+  // Registered last, so it sees the messages as every other request hook left
+  // them: a continuation check and a twin replay them against the prompt
+  // prefix the provider already holds.
+  pi.on("context", (event: any, ctx: any) => {
+    if (!Array.isArray(event?.messages)) return;
+    orchestrator.lastContextMessages = event.messages.slice();
+    const model = ctx?.model;
+    orchestrator.lastRequest = {
+      systemPrompt: typeof ctx?.getSystemPrompt === "function" ? ctx.getSystemPrompt() : "",
+      messages: orchestrator.lastContextMessages,
+      tools: requestTools(pi),
+      model: model ? `${model.provider}/${model.id}` : "",
+      thinking: typeof pi.getThinkingLevel === "function" ? pi.getThinkingLevel() : "off",
+      tokens: orchestrator.promptGuard?.lastTokens ?? undefined,
+      window: ctx?.getContextUsage?.()?.contextWindow ?? model?.contextWindow,
+    };
   });
 }

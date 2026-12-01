@@ -1,3 +1,4 @@
+import type { ForkSnapshot } from "./twin.js";
 export type WorkerStatus = "queued" | "running" | "idle" | "completed" | "failed" | "stopped" | "killed";
 
 export const ACTIVE_STATUSES: ReadonlySet<WorkerStatus> = new Set(["queued", "running"]);
@@ -96,6 +97,8 @@ export interface WorkerSpawnSpec {
   notify: "wake" | "silent";
   resultSchema?: "findings";
   parentToolCallId?: string;
+  /** Starts the worker as a twin of the main agent's last request. */
+  fork?: ForkSnapshot;
 }
 
 export type WorkerSessionFactory = (spec: WorkerSpawnSpec, hooks: WorkerSessionHooks) => Promise<WorkerSession>;

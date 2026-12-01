@@ -550,6 +550,25 @@ describe("WorkerManager — lifecycle", () => {
     expect(record.result?.status).toBe("done");
   });
 
+  it("asks a twin, which has no submit_result, for its result as a final message", async () => {
+    const { factory, sessions } = fakeFactory();
+    const workers = manager(factory);
+    const fork = { systemPrompt: "s", messages: [], tools: [], model: "p/m", thinking: "high" };
+    const record = workers.spawn(spec({ fork }));
+    await flush();
+    sessions[0]!.finishRun("");
+    await flush();
+    expect(sessions[0]!.runs[1]).toContain("final message");
+    expect(sessions[0]!.runs[1]).not.toContain("submit_result");
+    sessions[0]!.finishRun("the result");
+    await flush();
+    expect(record.result).toMatchObject({ status: "unstructured", body: "the result" });
+    const stopped = workers.spawn(spec({ fork }));
+    await flush();
+    workers.stop(stopped.id);
+    expect(sessions[1]!.steers.at(-1)).toContain("final message");
+  });
+
   it("fails the worker on a provider error", async () => {
     const { factory, sessions } = fakeFactory({ error: "429 rate limited" });
     const workers = manager(factory);

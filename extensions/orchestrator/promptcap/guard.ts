@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { frozenPrefix, type ToolShape } from "../workers/twin.js";
 import { BYTES_PER_TOKEN, byteLength, danglingSignatureBytes, Estimator, fixedBytes, messagesBytes } from "./estimate.js";
 import { fold, FoldState, incompressibleTokens, tokensOf, type AgentMessage } from "./fold.js";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
@@ -537,10 +538,13 @@ export function registerPromptGuard(pi: ExtensionAPI, guard: PromptGuard): void 
   pi.on("context", async (event, ctx) => {
     const messages = event?.messages as AgentMessage[] | undefined;
     if (!Array.isArray(messages)) return undefined;
+    // A twin's copy of the main agent's conversation went out folded already,
+    // and the cache holds it as it went: only what the twin adds is folded.
+    const frozen = frozenPrefix(messages);
     const tools = activeTools(pi);
-    const folded = guard.apply(messages, ctx, tools);
+    const folded = guard.apply(frozen ? messages.slice(frozen) : messages, ctx, tools);
     await guard.foldProse(folded, ctx, requestTools(pi));
-    return { messages: folded as any };
+    return { messages: (frozen ? [...messages.slice(0, frozen), ...folded] : folded) as any };
   });
 
   pi.on("session_before_compact", (event: any, ctx: any) => guard.compaction(event, ctx) as any);
@@ -581,14 +585,14 @@ let appliedRetention: string | null = null;
  * a summary request sharing the session's cached prompt has to match it to the
  * byte, and tools come before every message.
  */
-function requestTools(pi: ExtensionAPI): unknown[] {
+export function requestTools(pi: ExtensionAPI): ToolShape[] {
   if (typeof pi.getAllTools !== "function") return [];
   const all = new Map(pi.getAllTools().map((tool) => [tool.name, tool]));
   const names = typeof pi.getActiveTools === "function" ? pi.getActiveTools() : [...all.keys()];
   return names
     .map((name) => all.get(name))
     .filter((tool): tool is NonNullable<typeof tool> => Boolean(tool))
-    .map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }));
+    .map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters as unknown }));
 }
 
 /** What a summary request may answer with: no more than the model can produce or the window can hold. */

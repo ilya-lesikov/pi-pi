@@ -53,7 +53,7 @@ async function emit(pi: any, name: string, event: any, ctx: any): Promise<void> 
 /** Runs the registered Agent tool against a manager that records spawns instead of running them. */
 async function spawnThroughTool(pi: any, orchestrator: Orchestrator, params: Record<string, unknown>, ctx: any = {}): Promise<{ result: any; spawned: any[] }> {
   const spawned: any[] = [];
-  orchestrator.workers = { spawn: (spec: any) => { spawned.push(spec); return { id: `w-${spawned.length}`, status: "running" }; }, slots: () => ({ running: spawned.length, max: 7, queued: 0 }) } as any;
+  orchestrator.workers = { spawn: (spec: any) => { spawned.push(spec); return { id: `w-${spawned.length}`, status: "running" }; }, slots: () => ({ running: spawned.length, max: 7, queued: 0 }), hasSpawned: () => spawned.length > 0, list: () => [] } as any;
   const tool = pi.registerTool.mock.calls.map((call: any[]) => call[0]).find((entry: any) => entry.name === "Agent");
   const result = await tool.execute("call-1", params, undefined, undefined, ctx);
   return { result, spawned };
@@ -311,6 +311,65 @@ describe("session-first core", () => {
     } finally {
       resetRouting();
     }
+  });
+
+  describe("twins", () => {
+    const setup = () => {
+      const pi = makePi();
+      pi.getAllTools = vi.fn(() => [{ name: "read", description: "r", parameters: {} }, { name: "Agent", description: "a", parameters: {} }]);
+      pi.getActiveTools = vi.fn(() => ["Agent", "read"]);
+      pi.getThinkingLevel = vi.fn(() => "xhigh");
+      const orchestrator = new Orchestrator(pi);
+      orchestrator.cwd = "/tmp/project";
+      orchestrator.config = normalizeConfigDurations(getDefaultConfig());
+      orchestrator.registerAgents(true);
+      registerEventHandlers(orchestrator);
+      const ctx: any = {
+        cwd: orchestrator.cwd,
+        model: { provider: "anthropic", id: "claude-opus-4-8", contextWindow: 1_000_000 },
+        getSystemPrompt: () => "MAIN",
+        getContextUsage: () => ({ contextWindow: 1_000_000 }),
+        ui: { notify: vi.fn() },
+        sessionManager: {},
+      };
+      return { pi, orchestrator, ctx };
+    };
+    // As pi runs them: every handler in order, each on what the one before returned.
+    const sendRequest = async (pi: any, messages: any[], ctx: any) => {
+      let current = structuredClone(messages);
+      for (const handler of pi.handlers.get("context") ?? []) {
+        const out = await handler({ type: "context", messages: current }, ctx);
+        if (out?.messages) current = out.messages;
+      }
+      return current;
+    };
+
+    it("keeps the request as it finally went out, and starts a twin from it on the main model", async () => {
+      const { pi, orchestrator, ctx } = setup();
+      const sent = await sendRequest(pi, [{ role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 }], ctx);
+      expect(orchestrator.lastRequest).toMatchObject({ systemPrompt: "MAIN", model: "anthropic/claude-opus-4-8", thinking: "xhigh", window: 1_000_000 });
+      expect(orchestrator.lastRequest!.messages).toEqual(sent);
+      expect(orchestrator.lastRequest!.tools.map((tool) => tool.name)).toEqual(["Agent", "read"]);
+
+      const { result, spawned } = await spawnThroughTool(pi, orchestrator, { subagent_type: "task", description: "fix review", prompt: "fix the two findings", fork: true }, ctx);
+      expect(result.isError).toBeUndefined();
+      expect(spawned[0]).toMatchObject({ type: "task", model: "anthropic/claude-opus-4-8", thinking: "xhigh" });
+      expect(spawned[0].fork).toBe(orchestrator.lastRequest);
+      expect(spawned[0].prompt).toMatch(/^\[PI-PI\] You are a twin[\s\S]*fix the two findings/);
+    });
+
+    it("refuses a twin of a reviewer, and one before any request", async () => {
+      const { pi, orchestrator, ctx } = setup();
+      const early = await spawnThroughTool(pi, orchestrator, { subagent_type: "task", description: "d", prompt: "p", fork: true }, ctx);
+      expect(early.result.isError).toBe(true);
+      expect(early.result.content[0].text).toMatch(/none yet/);
+      await sendRequest(pi, [{ role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 }], ctx);
+      const explore = await spawnThroughTool(pi, orchestrator, { subagent_type: "explore", description: "d", prompt: "p", fork: true }, ctx);
+      expect(explore.result.isError).toBeUndefined();
+      const advisor = await spawnThroughTool(pi, orchestrator, { subagent_type: "advisor_claude-fable_high", description: "d", prompt: "p", fork: true }, ctx);
+      expect(advisor.result.isError).toBe(true);
+      expect(advisor.result.content[0].text).toMatch(/only for task and explore/);
+    });
   });
 
   // The subagent host runs a definition whose model it cannot find on the
@@ -1763,6 +1822,17 @@ describe("session-first core", () => {
     const old = await registration.execute("id", { name: "code-rules" });
     expect(old.content[0].text).toBe(result.content[0].text);
     expect(old.details.alias).toBe("code-rules");
+  });
+
+  it("refuses a worker guidance written for the main agent, and still loads shared skills", async () => {
+    const pi = makePi();
+    registerLoadSkill(pi, { cwd: "/tmp/project", config: normalizeConfigDurations(getDefaultConfig()), lastCtx: null }, true);
+    const registration = pi.registerTool.mock.calls.find((call: any[]) => call[0].name === "load_skill")[0];
+    const shared = await registration.execute("id", { name: "pp-code-rules" });
+    expect(shared.isError).not.toBe(true);
+    const main = await registration.execute("id", { name: "pp-bug-work" });
+    expect(main.isError).toBe(true);
+    expect(main.content[0].text).toContain("written for the main agent");
   });
 
   describe("skills preloaded into a spawn", () => {

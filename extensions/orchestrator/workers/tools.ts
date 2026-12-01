@@ -7,7 +7,7 @@ import { ACTIVE_STATUSES, type WorkerRecord, type WorkerSpawnSpec } from "./type
 export interface WorkerToolsHost {
   manager: () => WorkerManager | null;
   /** Validates and resolves a spawn request into a spec; a string is the refusal shown to the model. */
-  prepareSpawn(params: { subagent_type: string; description: string; prompt: string; skills?: string[]; notify?: "wake" | "silent" }, toolCallId: string, ctx: any): WorkerSpawnSpec | string;
+  prepareSpawn(params: { subagent_type: string; description: string; prompt: string; skills?: string[]; notify?: "wake" | "silent"; fork?: boolean }, toolCallId: string, ctx: any): WorkerSpawnSpec | string;
   /** Called when a tool showed the model these outcomes, so the push delivery skips them. */
   consumed(records: WorkerRecord[], kind?: "settled" | "question"): void;
   /** The worker's transcript file, once it has one. */
@@ -51,6 +51,7 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
       description: Type.String({ description: "A short (3-5 word) description of the task (shown in UI)." }),
       prompt: Type.String({ description: "The task for the worker. It starts with an empty context: state everything it needs." }),
       skills: Type.Optional(Type.Array(Type.String(), { description: "Skill names to preload into the worker's prompt. Only skills marked as usable by subagents in your skills catalog are accepted." })),
+      fork: Type.Optional(Type.Boolean({ description: "Start a twin: a copy of your conversation on your model, for a short follow-up in ground you already covered. task and explore only; prompt is just the task." })),
       notify: Type.Optional(Type.Union([Type.Literal("wake"), Type.Literal("silent")], { description: "\"wake\" (default): its result starts a turn if you are idle. \"silent\": the result waits for your next turn (outside the terminal it arrives in the current one, like \"wake\")." })),
     }),
     async execute(toolCallId, params: any, _signal, _onUpdate, ctx) {

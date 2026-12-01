@@ -23,7 +23,7 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
   return {
     DefaultResourceLoader,
     getAgentDir: () => "/agent",
-    SessionManager: { inMemory: (cwd: string) => ({ inMemory: cwd }) },
+    SessionManager: { inMemory: (cwd: string) => ({ inMemory: cwd, appended: [] as any[], appendMessage(message: any) { this.appended.push(message); } }) },
     SettingsManager: {
       create: (cwd: string, agentDir: string, options: any) => {
         const manager = { cwd, agentDir, projectTrusted: options?.projectTrusted };
@@ -489,3 +489,52 @@ describe("worker channel tools", () => {
     expect(sdk.loaders[1].options.extensionFactories.map((f: any) => f.name)).not.toContain("pi-pi-worker-bash");
   });
 });
+
+describe("a twin", () => {
+  const fork = {
+    systemPrompt: "MAIN SYSTEM PROMPT",
+    messages: [{ role: "user", content: "start" }, { role: "assistant", content: [{ type: "text", text: "ok" }] }],
+    tools: [
+      { name: "Agent", description: "main spawn", parameters: { a: 1 } },
+      { name: "read", description: "main read", parameters: { r: 1 } },
+      { name: "load_skill", description: "main load", parameters: { l: 1 } },
+      { name: "bash", description: "main bash", parameters: { b: 1 } },
+    ],
+    model: "p/m",
+    thinking: "xhigh",
+  };
+
+  it("starts from the main agent's messages, system prompt and tools, and runs only its own", async () => {
+    const { create } = factory();
+    const session = await create(spec({ type: "task", fork, thinking: "xhigh" }), hooks().h);
+    const options = sdk.createOptions[0];
+    expect(options.sessionManager.appended).toEqual(fork.messages);
+    expect(options.tools).toEqual(["read", "bash", "load_skill"]);
+    expect(options.thinkingLevel).toBe("xhigh");
+
+    const twin = sdk.loaders[0].options.extensionFactories.at(-1);
+    expect(twin.name).toBe("pi-pi-worker-twin");
+    const handlers = new Map<string, any>();
+    twin.factory({ on: (name: string, handler: any) => handlers.set(name, handler) });
+    expect(handlers.get("before_agent_start")()).toEqual({ systemPrompt: "MAIN SYSTEM PROMPT" });
+
+    const tools = sdk.sessions[0].agent.state.tools;
+    expect(tools.map((tool: any) => [tool.name, tool.description, tool.parameters])).toEqual(fork.tools.map((tool) => [tool.name, tool.description, tool.parameters]));
+    await expect(tools[0].execute("id", {}, undefined, undefined)).rejects.toThrow(/Agent is not available to a twin/);
+    await expect(tools[1].execute("id", {}, undefined, undefined)).resolves.toEqual({ content: [], details: undefined });
+    // The host replaces the list on every refresh; it stays the main agent's.
+    sdk.sessions[0].agent.state.tools = [{ name: "read", execute: async () => "again" }];
+    expect(sdk.sessions[0].agent.state.tools.map((tool: any) => tool.name)).toEqual(["Agent", "read", "load_skill", "bash"]);
+
+    sdk.sessions[0].messages.push(...fork.messages, { role: "user", content: "task" });
+    expect(session.transcript()).toEqual([{ role: "user", content: "task" }]);
+  });
+
+  it("is not a twin without a fork", async () => {
+    const { create } = factory();
+    await create(spec(), hooks().h);
+    expect(sdk.loaders[0].options.extensionFactories.map((f: any) => f.name)).not.toContain("pi-pi-worker-twin");
+    expect(sdk.createOptions[0].sessionManager.appended).toEqual([]);
+  });
+});
+

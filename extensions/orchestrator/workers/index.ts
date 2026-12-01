@@ -9,6 +9,7 @@ import { WorkerManager } from "./manager.js";
 import { createChildSessionFactory } from "./session.js";
 import { paseoStatus, registerWorkerTools } from "./tools.js";
 import { TranscriptStore } from "./transcripts.js";
+import { forkRefusal, twinInstruction } from "./twin.js";
 import { existsSync } from "node:fs";
 import { collectContextFiles, renderContextInjection } from "../context-injection.js";
 import { dirname } from "node:path";
@@ -359,12 +360,30 @@ export function registerWorkerToolsFor(orchestrator: Orchestrator, hooks: Worker
   });
 }
 
-function prepareSpawn(orchestrator: Orchestrator, hooks: WorkerHooks, params: { subagent_type: string; description: string; prompt: string; skills?: string[]; notify?: "wake" | "silent" }, toolCallId: string, ctx: any): WorkerSpawnSpec | string {
+function prepareSpawn(orchestrator: Orchestrator, hooks: WorkerHooks, params: { subagent_type: string; description: string; prompt: string; skills?: string[]; notify?: "wake" | "silent"; fork?: boolean }, toolCallId: string, ctx: any): WorkerSpawnSpec | string {
   if (!orchestrator.config) return "Workers are unavailable: the configuration did not load.";
   const requested = String(params.subagent_type ?? "").toLowerCase();
   const valid = registeredAgentNames(orchestrator.config);
   const type = valid.includes(requested) ? requested : remapPoolName(orchestrator.config, requested);
   if (!type) return `subagent_type must be one of: ${valid.join(", ")}`;
+  // A twin runs on the main agent's model, so its role's model does not matter.
+  if (params.fork === true) {
+    const refusal = forkRefusal(orchestrator.lastRequest, type);
+    if (refusal) return refusal;
+    const fork = orchestrator.lastRequest!;
+    const preload = preloadFor(hooks, type, params.skills);
+    if (typeof preload === "string") return preload;
+    return {
+      type,
+      description: String(params.description ?? type).slice(0, 120),
+      prompt: twinInstruction([...preload, String(params.prompt ?? "")].join("\n\n"), type),
+      model: fork.model,
+      thinking: fork.thinking,
+      notify: params.notify === "silent" ? "silent" : "wake",
+      parentToolCallId: toolCallId,
+      fork,
+    };
+  }
   let definition = getAgentDefinition(type);
   if (definition?.ref && !catalogHas(definition.model)) {
     hooks.refreshDefinitions(ctx ?? orchestrator.lastCtx);
@@ -374,11 +393,7 @@ function prepareSpawn(orchestrator: Orchestrator, hooks: WorkerHooks, params: { 
   if (definition.ref && !catalogHas(definition.model)) {
     return `${type} has no model to run on right now (${definition.ref}):\n${resolveRef(definition.ref).steps.join("\n")}\nPick another subagent, or fix routing in /pp › Settings › Providers.`;
   }
-  // A task worker always writes under the code rules. Where they are not in
-  // use (turned off, or replaced by nothing shareable) it goes without them.
-  const skills = params.skills ?? [];
-  let preload = type === "task" && Array.isArray(skills) ? hooks.preloadSkills([...skills, "pp-code-rules"]) : undefined;
-  if (preload === undefined || typeof preload === "string") preload = hooks.preloadSkills(params.skills);
+  const preload = preloadFor(hooks, type, params.skills);
   if (typeof preload === "string") return preload;
   const prompt = [...preload, String(params.prompt ?? "")].join("\n\n");
   return {
@@ -391,6 +406,17 @@ function prepareSpawn(orchestrator: Orchestrator, hooks: WorkerHooks, params: { 
     ...(type.startsWith("reviewer_") ? { resultSchema: "findings" as const } : {}),
     parentToolCallId: toolCallId,
   };
+}
+
+/**
+ * The skill documents a spawn starts with. A task worker always writes under
+ * the code rules; where they are not in use (turned off, or replaced by
+ * nothing shareable) it goes without them.
+ */
+function preloadFor(hooks: WorkerHooks, type: string, requested: string[] | undefined): string[] | string {
+  const skills = requested ?? [];
+  const withRules = type === "task" && Array.isArray(skills) ? hooks.preloadSkills([...skills, "pp-code-rules"]) : undefined;
+  return withRules === undefined || typeof withRules === "string" ? hooks.preloadSkills(requested) : withRules;
 }
 
 export { WORKER_MESSAGE_TYPE };

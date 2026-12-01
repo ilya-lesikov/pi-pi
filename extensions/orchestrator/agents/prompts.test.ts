@@ -123,6 +123,12 @@ describe("delegationBlock", () => {
     expect(block).toMatch(/the command that proves it done/);
     expect(block).toMatch(/Review findings on a worker's change go back to that worker with\s+agent_send/);
   });
+
+  it("says when to start a twin and when not to", () => {
+    const block = delegationBlock(OPUS, pools);
+    expect(block).toMatch(/fork: true starts a twin/);
+    expect(block).toMatch(/not for advisors or reviewers/);
+  });
 });
 
 describe("toolsBlock only advertises granted tools", () => {

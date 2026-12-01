@@ -512,3 +512,25 @@ describe("chunksOf with characters outside the BMP", () => {
     }
   });
 });
+
+describe("a twin's copied conversation", () => {
+  const reads = (prefix: string, n: number): AgentMessage[] => {
+    const out: AgentMessage[] = [];
+    for (let i = 0; i < n; i++) {
+      out.push({ role: "assistant", content: [{ type: "toolCall", id: `${prefix}${i}`, name: "read", arguments: { path: `/${prefix}${i}` } }] });
+      out.push({ role: "toolResult", toolCallId: `${prefix}${i}`, toolName: "read", content: [{ type: "text", text: "o".repeat(8_000) }], isError: false });
+    }
+    return out;
+  };
+
+  it("goes out exactly as the main agent sent it, while what the twin adds is folded", async () => {
+    const { handlers, pi } = harness();
+    registerPromptGuard(pi, new PromptGuard({ settings: () => settings({ maxPromptTokens: 5_000 }), complete: vi.fn() }));
+    const copied: AgentMessage[] = [user("start", 1), ...reads("old", 20)];
+    const twin: AgentMessage[] = [...structuredClone(copied), user("[PI-PI] You are a twin: task", 2), ...reads("mine", 20)];
+
+    const out = await handlers.get("context")!({ messages: twin }, { model: { provider: "anthropic", id: "claude-opus-4-8" }, getSystemPrompt: () => "system" });
+    expect(out.messages.slice(0, copied.length)).toEqual(copied);
+    expect(JSON.stringify(out.messages.slice(copied.length))).toContain("[omitted:");
+  });
+});

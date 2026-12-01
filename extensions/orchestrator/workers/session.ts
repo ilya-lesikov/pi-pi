@@ -12,6 +12,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { registerBashGuard } from "../bash-guard.js";
+import { shapeTwinTools } from "./twin.js";
 import type { WorkerFinding, WorkerResult, WorkerSession, WorkerSessionHooks, WorkerSpawnSpec } from "./types.js";
 
 export interface ChildSessionEnv {
@@ -29,6 +30,8 @@ export interface ChildSessionEnv {
 }
 
 const CHILD_TOOL_NAMES = ["submit_result", "report_progress", "ask_parent"];
+// A twin's tools are the main agent's; of those it runs its role's own, and these.
+const TWIN_EXTRA_TOOLS = ["load_skill"];
 
 export function createChildSessionFactory(env: ChildSessionEnv) {
   return async (spec: WorkerSpawnSpec, hooks: WorkerSessionHooks): Promise<WorkerSession> => {
@@ -37,7 +40,8 @@ export function createChildSessionFactory(env: ChildSessionEnv) {
     if (!model) throw new Error(`model ${spec.model} is not available`);
     const agentDir = getAgentDir();
     const settingsManager = SettingsManager.create(env.cwd, agentDir, { projectTrusted: env.projectTrusted() });
-    const interrupt = new ToolInterrupt();
+    const fork = spec.fork;
+    const interrupt = new ToolInterrupt(fork ? (tools) => shapeTwinTools(tools, fork.tools) : undefined);
     const loader = new DefaultResourceLoader({
       cwd: env.cwd,
       agentDir,
@@ -55,6 +59,11 @@ export function createChildSessionFactory(env: ChildSessionEnv) {
         ...(env.toolNames(spec).includes("bash")
           ? [{ name: "pi-pi-worker-bash", hidden: true, factory: (pi: ExtensionAPI) => registerBashGuard(pi, env.bashTimeoutSec) }]
           : []),
+        // Last, so nothing changes it after: pi would add its own lines to a
+        // prompt it builds, and the cache holds the main agent's as it went.
+        ...(fork
+          ? [{ name: "pi-pi-worker-twin", hidden: true, factory: (pi: ExtensionAPI) => pi.on("before_agent_start", () => ({ systemPrompt: fork.systemPrompt })) }]
+          : []),
       ],
       systemPromptOverride: () => env.systemPrompt(spec),
       appendSystemPromptOverride: () => [],
@@ -64,22 +73,25 @@ export function createChildSessionFactory(env: ChildSessionEnv) {
     const loadErrors = loader.getExtensions().errors;
     if (loadErrors.length) throw new Error(`worker tools failed to load: ${loadErrors.map((entry: any) => entry.error).join("; ")}`);
     hooks.onPhase("creating the agent session");
+    // A twin starts with the main agent's conversation as it was last sent.
+    const sessionManager = SessionManager.inMemory(env.cwd);
+    for (const message of fork?.messages ?? []) sessionManager.appendMessage(message as any);
     const { session } = await createAgentSession({
       cwd: env.cwd,
       agentDir,
       modelRuntime: registry?.runtime,
       model,
       thinkingLevel: spec.thinking as any,
-      tools: [...env.toolNames(spec), ...CHILD_TOOL_NAMES],
+      tools: fork ? [...env.toolNames(spec), ...TWIN_EXTRA_TOOLS] : [...env.toolNames(spec), ...CHILD_TOOL_NAMES],
       resourceLoader: loader,
-      sessionManager: SessionManager.inMemory(env.cwd),
+      sessionManager,
       settingsManager,
     });
     session.setSessionName(`${spec.type}: ${spec.description}`);
     interrupt.install(session);
     hooks.onPhase("binding extensions");
     await session.bindExtensions({});
-    return new ChildSession(session, hooks, interrupt, registry);
+    return new ChildSession(session, hooks, interrupt, registry, fork?.messages.length ?? 0);
   };
 }
 
@@ -98,6 +110,8 @@ function findModel(registry: any, spec: string): any {
  */
 class ToolInterrupt {
   private readonly running = new Set<{ controller: AbortController; reject: (error: Error) => void }>();
+
+  constructor(private readonly shape?: (tools: any[]) => any[]) {}
 
   install(session: AgentSession): void {
     const tools = (session.agent.state as any).tools as any[];
@@ -126,12 +140,13 @@ class ToolInterrupt {
     // The host rebuilds its active tool list on every registry refresh, so the
     // wrap is reapplied whenever the list is replaced.
     const state = session.agent.state as any;
-    let wrapped = tools.map(wrap);
+    const shape = this.shape ?? ((list: any[]) => list);
+    let wrapped = shape(tools).map(wrap);
     Object.defineProperty(state, "tools", {
       configurable: true,
       enumerable: true,
       get: () => wrapped,
-      set: (next: any[]) => { wrapped = next.map(wrap); },
+      set: (next: any[]) => { wrapped = shape(next).map(wrap); },
     });
   }
 
@@ -154,7 +169,14 @@ class ChildSession implements WorkerSession {
   private runStart = 0;
   private readonly unsubscribe: () => void;
 
-  constructor(private readonly session: AgentSession, private readonly hooks: WorkerSessionHooks, private readonly interrupt: ToolInterrupt, private readonly registry: any) {
+  constructor(
+    private readonly session: AgentSession,
+    private readonly hooks: WorkerSessionHooks,
+    private readonly interrupt: ToolInterrupt,
+    private readonly registry: any,
+    /** The main agent's messages a twin started with, which are not its own work. */
+    private readonly copied = 0,
+  ) {
     this.unsubscribe = session.subscribe((event: AgentSessionEvent) => this.onEvent(event));
   }
 
@@ -281,7 +303,7 @@ class ChildSession implements WorkerSession {
   }
 
   transcript(): unknown[] {
-    return this.session.messages;
+    return this.copied ? this.session.messages.slice(this.copied) : this.session.messages;
   }
 
   private terminalAssistant(): any {
