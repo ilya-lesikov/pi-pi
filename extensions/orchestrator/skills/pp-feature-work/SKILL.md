@@ -45,9 +45,10 @@ Read `references/prior-art.md` before the first search.
 ## Design and propose
 
 - The host's phases decide whether a proposal is owed. Research that leaves a user-visible choice open (a name, a default, which cases count) makes one owed whatever the size.
+- When existing software already does the whole job (a tool, a library, a service the user could adopt instead), say so and make it one of the approaches, before proposing to build the thing from scratch.
 - Medium or larger: work out 2–3 approaches. One of them mirrors the in-repo analogue. Another is the shape the strongest real-world reference uses. Recommend the one a maintainer could extend without rework, not the one with the smallest diff; a design that needs the next feature to undo it is not cheaper. Consult an eligible `advisor`, preferring another vendor, on the choice. Large or risky: consult every eligible advisor and weigh their disagreement rather than averaging it.
 - The proposal leads with the recommended approach and why, and cites its evidence: the in-repo analogue (`path:line`) and the outside references (links pinned to a commit). Say what you are borrowing, where you deliberately differ from the references and why, and what is out of scope.
-- Whenever you do propose, show concrete user-facing values before building them: names, flags, config keys, defaults, error messages and output shape. These are what the user will have to live with.
+- Whenever you do propose, show concrete user-facing values before building them: names, flags, config keys, defaults, error messages and output shape. These are what the user will have to live with. Each default you choose comes with its tradeoff in one line: what it costs whoever relies on it, and why it is still the right one.
 
 ## Tests
 

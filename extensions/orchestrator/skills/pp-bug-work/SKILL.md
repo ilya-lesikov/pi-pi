@@ -10,6 +10,7 @@ Load `pp-code-rules` before the first edit and `pp-git-work` before the first co
 ## Settle the stopping point
 
 - "Investigate", "figure out why", "look into", "don't fix yet" about something behaving wrongly mean diagnosis only. The deliverable is the root cause with evidence and the fix you would make. Do not edit code beyond the throwaway instrumentation you remove again. Explaining how something works when nothing is wrong is `pp-investigate`, not this skill.
+- Settle that it is a bug before treating it as one. Behaviour that surprises you may be a decision: an unsupported input, a deliberate default, a limitation the docs or history state. Call it a bug only on evidence that it was not intended (a contradicting doc or test, an issue, a commit that broke it, behaviour the code plainly tries and fails to achieve), and say which. Otherwise report it as "behaves this way, possibly by design", with what you found. The same goes for blaming a third party: "their hack" needs the upstream source or spec it departs from.
 - Otherwise the deliverable is a fix with a regression test, unless the fix changes behaviour the user would see beyond removing the bug. In that case propose the fix before making it, as the host's phases require.
 - When the bug lives on a real machine or cluster rather than in code you can run locally, load `pp-ops-work` as well, and let its gates govern every probe there: read-only diagnosis first, and stress or reproduction only on a target the user has agreed is disposable.
 

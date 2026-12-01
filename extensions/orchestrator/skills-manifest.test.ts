@@ -87,6 +87,9 @@ describe("skills", () => {
     expect(text("pp-bug-work")).not.toContain("Make the smallest change");
     expect(text("pp-feature-work")).toContain("not the one with the smallest diff");
     expect(text("pp-review")).toContain("Decide the fan-out before starting the first reviewer");
+    expect(text("pp-bug-work")).toContain("Call it a bug only on evidence that it was not intended");
+    expect(text("pp-feature-work")).toContain("before proposing to build the thing from scratch");
+    expect(text("pp-feature-work")).toContain("Each default you choose comes with its tradeoff");
     expect(text("pp-ops-work")).toContain("one self-contained, read-only script");
     expect(set.catalog.find((skill) => skill.name === "pp-investigate")?.description).toContain("how do I configure X");
   });
