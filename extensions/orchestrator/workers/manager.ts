@@ -31,8 +31,9 @@ export interface WorkerManagerOptions {
 }
 
 export type WaitOutcome =
-  | { kind: "settled"; records: WorkerRecord[] }
-  | { kind: "question"; records: WorkerRecord[] }
+  /** `waiting`: set when the records are other workers' news, and holds the listed workers still active. */
+  | { kind: "settled"; records: WorkerRecord[]; waiting?: WorkerRecord[] }
+  | { kind: "question"; records: WorkerRecord[]; waiting?: WorkerRecord[] }
   | { kind: "timeout"; records: WorkerRecord[] }
   | { kind: "interrupted"; records: WorkerRecord[] };
 
@@ -182,6 +183,8 @@ export class WorkerManager {
 
   endRecovery(id: string): void {
     this.recoveries.delete(id);
+    // Deferred: a recovery that resumes the worker does so right after ending, and a wait must not take the failure it replaced.
+    queueMicrotask(() => this.notifyWaiters());
   }
 
   private cancelRecovery(id: string): boolean {
@@ -322,14 +325,25 @@ export class WorkerManager {
   /**
    * Waits until any listed worker settles or asks a question, the timeout
    * passes, or the signal fires — whichever comes first. Never longer.
+   * Another worker's news the parent has not been handed yet ends the wait
+   * too, so a wait on one worker never sits on another's result.
    */
   async wait(ids: string[], timeoutMs: number, signal?: AbortSignal): Promise<WaitOutcome> {
     const records = ids.map((id) => this.get(id)).filter((record): record is WorkerRecord => !!record);
+    // A question already pending when the wait began has been, or is being, delivered.
+    const askedBefore = new Set(this.list().map((record) => record.question));
     const check = (): WaitOutcome | null => {
       const asking = records.filter((record) => record.question);
       if (asking.length) return { kind: "question", records: asking };
       const settled = records.filter((record) => !ACTIVE_STATUSES.has(record.status));
       if (settled.length) return { kind: "settled", records: settled };
+      const others = this.list().filter((record) => !records.includes(record));
+      const waiting = records.filter((record) => this.records.has(record.id));
+      const otherAsking = others.filter((record) => record.question && !askedBefore.has(record.question));
+      if (otherAsking.length) return { kind: "question", records: otherAsking, waiting };
+      // A failure a provider recovery may still resume has nothing to report yet.
+      const otherSettled = others.filter((record) => !ACTIVE_STATUSES.has(record.status) && record.undelivered && !this.recoveries.has(record.id));
+      if (otherSettled.length) return { kind: "settled", records: otherSettled, waiting };
       return null;
     };
     const immediate = check();

@@ -72,7 +72,7 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
   pi.registerTool({
     name: "agent_wait",
     label: "Wait for agents",
-    description: "Wait for workers, bounded: returns as soon as any listed worker finishes or asks a question, or when the timeout passes, or when the user interrupts. Use only when your next step cannot proceed without a result; otherwise keep working and let the update arrive.",
+    description: "Wait for workers, bounded: returns as soon as any listed worker finishes or asks a question, or any other worker's result or question arrives, or when the timeout passes, or when the user interrupts. Use only when your next step cannot proceed without a result; otherwise keep working and let the update arrive.",
     parameters: Type.Object({
       ids: Type.Array(Type.String(), { description: "Worker ids to wait on.", minItems: 1 }),
       timeout_sec: Type.Optional(Type.Number({ description: `Seconds to wait, at most ${WAIT_MAX_SEC} (default ${WAIT_DEFAULT_SEC}).`, minimum: 1, maximum: WAIT_MAX_SEC })),
@@ -198,7 +198,10 @@ function renderWait(outcome: WaitOutcome, manager: WorkerManager, unknown: strin
     for (const record of outcome.records) lines.push(statusDetail(record, now));
   } else if (outcome.kind === "question") {
     for (const record of outcome.records) lines.push(`${record.id} asks: ${record.question?.text}\nAnswer with agent_send(id: "${record.id}", message: ...).`);
-  } else {
+  }
+  if ((outcome.kind === "settled" || outcome.kind === "question") && outcome.waiting) {
+    lines.push(`Still running: ${outcome.waiting.map((record) => record.id).join(", ")}. Handle this, start any unblocked work, then wait again if needed.`);
+  } else if (outcome.kind === "timeout" || outcome.kind === "interrupted") {
     lines.push(outcome.kind === "timeout" ? "Timed out; the workers are still running:" : "Wait interrupted; the workers are still running:");
     for (const record of outcome.records) lines.push(statusLine(manager.get(record.id) ?? record, now));
   }

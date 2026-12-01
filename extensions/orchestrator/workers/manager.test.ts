@@ -141,6 +141,25 @@ describe("WorkerManager — never holding the parent", () => {
     expect(outcome.records[0]!.question?.text).toBe("which branch?");
   });
 
+  it("returns from wait with another worker's undelivered news, naming the waited workers still running", async () => {
+    const { factory, sessions } = fakeFactory();
+    const workers = manager(factory, { maxConcurrent: () => 3 });
+    const a = workers.spawn(spec());
+    const b = workers.spawn(spec());
+    const c = workers.spawn(spec());
+    await flush();
+    void sessions[2]!.hooks.askParent("old question", undefined);
+    const pending = workers.wait([a.id], 60_000);
+    sessions[1]!.finishRun("b done");
+    const outcome = await pending;
+    expect(outcome).toMatchObject({ kind: "settled", records: [b], waiting: [a] });
+    expect(c.question).toBeDefined();
+    workers.markDelivered([b]);
+    const next = workers.wait([a.id], 60_000);
+    void sessions[2]!.hooks.askParent("new question", undefined);
+    expect(await next).toMatchObject({ kind: "question", records: [c], waiting: [a] });
+  });
+
   it("kills a worker that ignores a graceful stop once the grace period ends", async () => {
     const { factory, sessions } = fakeFactory({ hangAbort: true });
     const workers = manager(factory, { stopGraceMs: 20 });

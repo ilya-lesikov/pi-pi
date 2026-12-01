@@ -102,6 +102,20 @@ describe("worker tools", () => {
     expect(consumed.map((record) => record.id)).toEqual(["explore-1"]);
   });
 
+  it("hands another worker's result to agent_wait as it arrives, marks it seen, and names the workers still waited on", async () => {
+    const { call, sessions, consumed } = setup();
+    await call("Agent", { subagent_type: "explore", description: "d", prompt: "p" });
+    await call("Agent", { subagent_type: "explore", description: "e", prompt: "p" });
+    await flush();
+    const pending = call("agent_wait", { ids: ["explore-1"] });
+    sessions[1]!.hooks.submitResult({ status: "done", summary: "other found", body: "b.ts:2" });
+    sessions[1]!.finish("x");
+    const result = await pending;
+    expect(result.content[0].text).toContain("Result (done): other found");
+    expect(result.content[0].text).toContain("Still running: explore-1. Handle this, start any unblocked work, then wait again if needed.");
+    expect(consumed.map((record) => record.id)).toEqual(["explore-2"]);
+  });
+
   it("kills a wedged worker at once and does not announce it again when it left nothing", async () => {
     const { call, manager, consumed } = setup();
     await call("Agent", { subagent_type: "explore", description: "d", prompt: "p" });
