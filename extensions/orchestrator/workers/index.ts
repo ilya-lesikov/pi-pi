@@ -103,6 +103,7 @@ export function createWorkers(orchestrator: Orchestrator, hooks: WorkerHooks, cr
     // workers already; the model gets the update either way.
     send: (message, options) => orchestrator.pi.sendMessage((currentHost().id === "bb" ? { ...message, display: false } : message) as any, options as any),
     onDelivered: (acks) => ledger?.delivered(acks),
+    slots: () => manager.slots(),
     now: () => Date.now(),
   });
   manager.subscribe((event) => onWorkerEvent(event, manager, hooks, delivery, transcripts, ledger));

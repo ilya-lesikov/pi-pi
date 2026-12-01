@@ -1,4 +1,5 @@
 import type { Ack } from "./ledger.js";
+import type { WorkerSlots } from "./manager.js";
 import type { WorkerRecord } from "./types.js";
 
 export const WORKER_MESSAGE_TYPE = "pi-pi-worker";
@@ -44,6 +45,7 @@ export interface DeliveryHost {
   send(message: { customType: string; content: string; display: boolean; details: WorkerMessageDetails }, options: { deliverAs?: "steer" | "nextTurn"; triggerTurn?: boolean }): void;
   /** Settlements the root session has on disk. */
   onDelivered?(acks: Ack[]): void;
+  slots?(): WorkerSlots;
   now(): number;
 }
 
@@ -200,7 +202,7 @@ export class WorkerDelivery {
     }
     const silent = !this.host.isHolding?.() && ready.every((item) => item.kind === "settled" && item.record.spec.notify === "silent");
     const deliveryId = `d${++this.sequence}`;
-    const message = { customType: WORKER_MESSAGE_TYPE, content: renderForModel(ready, this.host.now()), display: true, details: { ...describe(ready, this.host.now()), deliveryId } };
+    const message = { customType: WORKER_MESSAGE_TYPE, content: renderForModel(ready, this.host.now(), this.host.slots?.()), display: true, details: { ...describe(ready, this.host.now()), deliveryId } };
     const streaming = this.host.isStreaming();
     if (!silent && !streaming && !this.host.canWake()) {
       this.outbox.unshift(...ready);
@@ -237,7 +239,7 @@ const MODEL_BODY_LIMIT = 6000;
  * The update as the model reads it, and as hosts that show custom messages
  * verbatim (bb) show it to the user: plain lines, no markup.
  */
-export function renderForModel(items: DeliveryItem[], now: number): string {
+export function renderForModel(items: DeliveryItem[], now: number, slots?: WorkerSlots): string {
   const blocks = items.map(({ kind, record }) => {
     const name = `${record.id} · ${record.spec.type} · ${record.spec.description}`;
     if (kind === "question") {
@@ -270,7 +272,11 @@ export function renderForModel(items: DeliveryItem[], now: number): string {
     }
     return lines.join("\n");
   });
-  return `[PI-PI] Worker update. Results describe what the worker intended; verify edits before relying on them.\n\n${blocks.join("\n\n")}`;
+  return `[PI-PI] Worker update. Results describe what the worker intended; verify edits before relying on them.\n\n${blocks.join("\n\n")}${slots ? `\n\n${slotsLine(slots)}` : ""}`;
+}
+
+export function slotsLine(slots: WorkerSlots): string {
+  return `Slots: ${slots.running}/${slots.max} running, ${slots.queued} queued.`;
 }
 
 /** A worker's status as the parent reads it, saying when it was read back from an earlier process. */

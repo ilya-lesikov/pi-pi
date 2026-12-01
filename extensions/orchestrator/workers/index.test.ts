@@ -160,6 +160,7 @@ describe("createWorkers", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]!.message.customType).toBe(WORKER_MESSAGE_TYPE);
     expect(sent[0]!.options).toEqual({ triggerTurn: true });
+    expect(sent[0]!.message.content.split("\n").at(-1)).toBe("Slots: 0/7 running, 0 queued.");
   });
 
   it("hides the update from bb, which would show its raw text, while still sending it to the model", async () => {

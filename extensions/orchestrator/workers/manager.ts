@@ -30,6 +30,12 @@ export interface WorkerManagerOptions {
   now?: () => number;
 }
 
+export interface WorkerSlots {
+  running: number;
+  max: number;
+  queued: number;
+}
+
 export type WaitOutcome =
   /** `waiting`: set when the records are other workers' news, and holds the listed workers still active. */
   | { kind: "settled"; records: WorkerRecord[]; waiting?: WorkerRecord[] }
@@ -112,6 +118,15 @@ export class WorkerManager {
 
   active(): WorkerRecord[] {
     return this.list().filter((record) => ACTIVE_STATUSES.has(record.status));
+  }
+
+  slots(): WorkerSlots {
+    const records = this.list();
+    return {
+      running: records.filter((record) => record.status === "running").length,
+      max: Math.max(1, this.options.maxConcurrent()),
+      queued: records.filter((record) => record.status === "queued").length,
+    };
   }
 
   pendingQuestions(): WorkerRecord[] {

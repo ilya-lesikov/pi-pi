@@ -59,6 +59,13 @@ describe("worker tools — more", () => {
     expect(text(await spawn())).toContain("It is queued behind the concurrency limit");
   });
 
+  it("ends a spawn's result with the slot counts", async () => {
+    const { spawn } = setup({ maxConcurrent: 2 });
+    expect(text(await spawn()).split("\n").at(-1)).toBe("Slots: 1/2 running, 0 queued.");
+    await spawn();
+    expect(text(await spawn()).split("\n").at(-1)).toBe("Slots: 2/2 running, 1 queued.");
+  });
+
   it("reports each agent_send outcome", async () => {
     const { manager, call, spawn, sessions } = setup({ maxConcurrent: 1 });
     await spawn();

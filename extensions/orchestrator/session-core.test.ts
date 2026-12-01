@@ -53,7 +53,7 @@ async function emit(pi: any, name: string, event: any, ctx: any): Promise<void> 
 /** Runs the registered Agent tool against a manager that records spawns instead of running them. */
 async function spawnThroughTool(pi: any, orchestrator: Orchestrator, params: Record<string, unknown>, ctx: any = {}): Promise<{ result: any; spawned: any[] }> {
   const spawned: any[] = [];
-  orchestrator.workers = { spawn: (spec: any) => { spawned.push(spec); return { id: `w-${spawned.length}`, status: "running" }; } } as any;
+  orchestrator.workers = { spawn: (spec: any) => { spawned.push(spec); return { id: `w-${spawned.length}`, status: "running" }; }, slots: () => ({ running: spawned.length, max: 7, queued: 0 }) } as any;
   const tool = pi.registerTool.mock.calls.map((call: any[]) => call[0]).find((entry: any) => entry.name === "Agent");
   const result = await tool.execute("call-1", params, undefined, undefined, ctx);
   return { result, spawned };

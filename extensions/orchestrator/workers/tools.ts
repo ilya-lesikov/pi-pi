@@ -1,6 +1,6 @@
 import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { formatDuration, statusLabel } from "./delivery.js";
+import { formatDuration, slotsLine, statusLabel } from "./delivery.js";
 import type { WaitOutcome, WorkerManager } from "./manager.js";
 import { ACTIVE_STATUSES, type WorkerRecord, type WorkerSpawnSpec } from "./types.js";
 
@@ -60,7 +60,7 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
       if (typeof spec === "string") return { ...text(spec), isError: true } as any;
       const record = manager.spawn(spec);
       const queued = record.status === "queued" ? " It is queued behind the concurrency limit and starts when a slot frees." : "";
-      const message = `Started worker ${record.id} (${spec.type}: ${spec.description}); it is still running.${queued} Its result will arrive as a worker update; keep working.`;
+      const message = `Started worker ${record.id} (${spec.type}: ${spec.description}); it is still running.${queued} Its result will arrive as a worker update; keep working.\n${slotsLine(manager.slots())}`;
       if (!host.paseoCards?.()) return text(message, { id: record.id });
       // Paseo follows the file named on an "Output file:" line, and needs the
       // worker id and status in the details to keep its card up to date.
