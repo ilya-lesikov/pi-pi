@@ -16,6 +16,7 @@ import {
   workerActivity,
   workerElapsed,
   workerState,
+  workerSummary,
   type BbState,
   type BbWorker,
   type Staleness,
@@ -282,15 +283,14 @@ function WorkerCard() {
   // Unset until the user folds or unfolds it: open while any worker is at work.
   const [chosen, setChosen] = useState<boolean | null>(null);
   const workers = view ? orderWorkers(view.workers) : [];
-  const running = workers.filter(isActive).length;
-  const expanded = chosen ?? running > 0;
-  const tick = useNow(expanded && running > 0);
+  const active = workers.filter(isActive).length;
+  const expanded = chosen ?? active > 0;
+  const tick = useNow(expanded && active > 0);
 
   if (!threadId || !view || workers.length === 0) return null;
   const { state, stale } = view;
   const now = piNow(state, view.heartbeatSeenAt, tick);
-  const asking = workers.filter((worker) => worker.question).length;
-  const summary = [`${running} running`, `${workers.length} total`, ...(asking ? [`${asking} asking`] : [])].join(" · ");
+  const summary = workerSummary(workers);
   return (
     <div className="min-h-8 overflow-hidden">
       <CardHeader title="Workers" summary={summary} expanded={expanded} onToggle={() => setChosen(!expanded)}>

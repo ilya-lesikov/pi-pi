@@ -66,6 +66,14 @@ export function isActive(worker: BbWorker): boolean {
   return worker.status === "queued" || worker.status === "running";
 }
 
+/** The Workers card's one-line summary; a queued worker waits for a slot and is not counted as running. */
+export function workerSummary(workers: readonly BbWorker[]): string {
+  const running = workers.filter((worker) => worker.status === "running").length;
+  const queued = workers.filter((worker) => worker.status === "queued").length;
+  const asking = workers.filter((worker) => worker.question).length;
+  return [`${running} running`, ...(queued ? [`${queued} queued`] : []), `${workers.length} total`, ...(asking ? [`${asking} asking`] : [])].join(" · ");
+}
+
 /** Most urgent first: questions, then trouble, then work in progress. */
 export function orderWorkers(workers: readonly BbWorker[]): BbWorker[] {
   return [...workers].sort((a, b) => STATE_ORDER.indexOf(workerState(a)) - STATE_ORDER.indexOf(workerState(b)) || a.createdAt - b.createdAt);

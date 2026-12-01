@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { piNow, shownWorkers, staleness, taskSummary, workerActivity, workerElapsed, type BbState, type BbWorker } from "./state.js";
+import { piNow, shownWorkers, staleness, taskSummary, workerActivity, workerElapsed, workerSummary, type BbState, type BbWorker } from "./state.js";
 
 function worker(overrides: Partial<BbWorker> = {}): BbWorker {
   return { id: "explore-1", type: "explore", description: "d", prompt: "p", status: "running", model: "m", createdAt: 0, startedAt: 0, lastEventAt: 5000, silent: false, toolUses: 0, tokens: 0, outputTail: "", ...overrides };
@@ -38,5 +38,11 @@ describe("bb plugin state", () => {
   it("summarizes the checklist only while something is left to do", () => {
     expect(taskSummary([{ id: "1", subject: "a", status: "completed" }])).toBeNull();
     expect(taskSummary([{ id: "1", subject: "a", status: "completed" }, { id: "2", subject: "b", status: "in_progress", activeForm: "Doing b" }])).toEqual({ done: 1, total: 2, current: "Doing b" });
+  });
+
+  it("counts queued workers apart from running ones in the workers summary", () => {
+    const workers = [worker(), worker({ status: "running", question: "which file?" }), worker({ status: "queued" }), worker({ status: "completed" })];
+    expect(workerSummary(workers)).toBe("2 running · 1 queued · 4 total · 1 asking");
+    expect(workerSummary([worker(), worker({ status: "completed" })])).toBe("1 running · 2 total");
   });
 });
