@@ -91,6 +91,7 @@ export class WorkerManager {
   private drainTimer: ReturnType<typeof setTimeout> | null = null;
   private lastStartAt = -Infinity;
   private counter = 0;
+  private spawnedAny = false;
   private readonly now: () => number;
 
   constructor(private readonly options: WorkerManagerOptions) {
@@ -137,8 +138,14 @@ export class WorkerManager {
     return this.list().filter((record) => record.question).sort((a, b) => a.question!.askedAt - b.question!.askedAt);
   }
 
+  /** Whether this manager has started a worker of its own; adopted ones from another process do not count. */
+  hasSpawned(): boolean {
+    return this.spawnedAny;
+  }
+
   spawn(spec: WorkerSpawnSpec): WorkerRecord {
     this.prune();
+    this.spawnedAny = true;
     const id = this.nextId(spec.type);
     const now = this.now();
     const record: WorkerRecord = {

@@ -803,6 +803,20 @@ describe("session-first core", () => {
     expect(usage.getSubagentList()[0]).toMatchObject({ agentType: "explore", modelId: "test/model" });
   });
 
+  it("reminds the main agent of free worker slots while checklist items are unstarted", async () => {
+    const { pi, orchestrator, ctx } = workerHarness();
+    const taskCreate = pi.registerTool.mock.calls.map((call: any[]) => call[0]).find((entry: any) => entry.name === "TaskCreate");
+    await taskCreate.execute("t1", { subject: "split parser", description: "d" });
+    const fold = async () => {
+      let messages: any[] = [{ role: "user", content: "go" }];
+      for (const handler of pi.handlers.get("context") ?? []) messages = (await handler({ messages }, ctx))?.messages ?? messages;
+      return messages;
+    };
+    expect(await fold()).toHaveLength(1);
+    orchestrator.workers!.spawn(workerSpec());
+    expect((await fold()).at(-1).content[0].text).toMatch(/^\[PI-PI\] Scheduler: 6\/7 worker slots free; running: explore-1 \(Worker\)\. Unstarted checklist items: #1 split parser\./);
+  });
+
   it("wakes an idle parent with a finished worker's result, and steers a busy one", async () => {
     const { pi, orchestrator, sessions, ctx } = workerHarness();
     orchestrator.workers!.spawn(workerSpec());

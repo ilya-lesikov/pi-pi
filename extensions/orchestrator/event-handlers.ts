@@ -30,6 +30,7 @@ import { installConsoleGuard } from "./console-guard.js";
 import { claimWorkerTakeover, clearAllPauses, isCodexCredentialRejection, recoverCodexCredential, demoteUnusableSubscription, handleMainAuthFailure, handleMainRateLimit, handleMainRefusal, handleSubagentAuthFailure, handleSubagentRateLimit, handleSubscriptionRouteOutage, isAuthError, isModelRefusal, isPolicyBlockError, isRateLimitError, retryHintMs, takeOverMainRateLimit, takeOverWorkerRateLimit, takenOverByFallback } from "./rate-limit-fallback.js";
 import { adjudicateCheckIn, adjudicateContinuation } from "./continuation-adjudicator.js";
 import { registerTasks } from "./tasks/index.js";
+import { registerSchedulerReminder } from "./workers/scheduler.js";
 import { registerBashGuard } from "./bash-guard.js";
 import { registerBbBridge } from "./bb-bridge.js";
 import { registerAskUser, registerConfirm } from "./ask/index.js";
@@ -707,7 +708,9 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
   const workerHooks = createWorkerHooks(orchestrator);
   registerWorkerToolsFor(orchestrator, workerHooks);
   registerWorkerUi(orchestrator);
-  registerBbBridge(orchestrator, registerTasks(pi, () => orchestrator.workerWidget?.restack()));
+  const tasks = registerTasks(pi, () => orchestrator.workerWidget?.restack());
+  registerSchedulerReminder(pi, () => orchestrator.workers, tasks);
+  registerBbBridge(orchestrator, tasks);
   registerAskUser(pi, orchestrator.questions);
   registerConfirm(pi, orchestrator.questions);
   registerQuestionHooks(pi, orchestrator.questions);
