@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ChildSessionEnv } from "./session.js";
 
 const childEnv = vi.hoisted(() => ({ value: null as ChildSessionEnv | null }));
@@ -587,5 +591,424 @@ describe("Paseo sub-agent cards", () => {
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
+  });
+});
+
+// A pi process that replaced this one for the same session (bb restarts it)
+// must still hear what the previous one's workers did.
+describe("workers across pi processes of one session", () => {
+  let cwd: string;
+  const ledgerFile = (name: string) => join(cwd, ".pp", "workers", "s", `${name}.worker.json`);
+  const read = (name: string) => JSON.parse(readFileSync(ledgerFile(name), "utf8"));
+
+  beforeEach(() => {
+    cwd = mkdtempSync(join(tmpdir(), "pp-ledger-"));
+    mkdirSync(join(cwd, ".pp"));
+  });
+  afterEach(() => rmSync(cwd, { recursive: true, force: true }));
+
+  function processOf() {
+    const { factory, sessions } = fakeFactory();
+    const { orchestrator: orch, sent } = orchestrator();
+    orch.cwd = cwd;
+    orch.lastCtx.sessionManager = { getSessionId: () => "s" };
+    const workers = createWorkers(orch, workerHooks(), factory);
+    return { ...workers, sessions, sent };
+  }
+
+  /** What a process leaves behind once its workers' transcripts are on disk. */
+  async function settled(process: ReturnType<typeof processOf>) {
+    await process.transcripts!.drainAll();
+  }
+
+  it("keeps a worker's state beside its transcript and marks it delivered once the parent took it in", async () => {
+    const first = processOf();
+    first.manager.spawn(spec());
+    expect(read("explore-1")).toMatchObject({ id: "explore-1", type: "explore", description: "look", status: "running", delivered: false, transcript: join(cwd, ".pp", "workers", "s", "explore-1.jsonl") });
+    await flush();
+    first.sessions[0]!.hooks.reportProgress("half way");
+    expect(read("explore-1").progress).toBe("half way");
+    first.sessions[0]!.hooks.submitResult({ status: "done", summary: "found it", body: "a.ts:1" });
+    first.sessions[0]!.finish();
+    await flush();
+    expect(read("explore-1")).toMatchObject({ status: "completed", result: { summary: "found it" }, delivered: false });
+    vi.advanceTimersByTime(300);
+    expect(first.sent).toHaveLength(1);
+    expect(read("explore-1").delivered).toBe(false);
+    // Seen in the run, but pi writes the message to the session only after this event.
+    first.delivery.confirm(first.sent[0]!.message.details.deliveryId);
+    expect(read("explore-1").delivered).toBe(false);
+    first.delivery.commitAcks();
+    expect(read("explore-1").delivered).toBe(true);
+    // Nothing left for a later process to report.
+    const second = processOf();
+    expect(second.manager.list()).toEqual([]);
+    vi.advanceTimersByTime(2000);
+    expect(second.sent).toHaveLength(0);
+  });
+
+  it("hands a result the earlier process never delivered to the new one, labelled recovered, once", async () => {
+    const first = processOf();
+    first.manager.spawn(spec());
+    await flush();
+    first.sessions[0]!.hooks.submitResult({ status: "done", summary: "found it", body: "a.ts:1" });
+    first.sessions[0]!.finish();
+    await flush();
+    await settled(first);
+    // The process is replaced before the update goes out.
+    first.delivery.close();
+    const second = processOf();
+    const recovered = second.manager.list();
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0]).toMatchObject({ id: "explore-1", status: "completed", recovered: "result", result: { summary: "found it" } });
+    vi.advanceTimersByTime(300);
+    expect(second.sent).toHaveLength(1);
+    const content = second.sent[0]!.message.content as string;
+    expect(content).toContain("completed (recovered)");
+    expect(content).toContain("found it");
+    expect(content).toContain(join(cwd, ".pp", "workers", "s", "explore-1.jsonl"));
+    second.delivery.confirm(second.sent[0]!.message.details.deliveryId);
+    second.delivery.commitAcks();
+    expect(read("explore-1").delivered).toBe(true);
+    const third = processOf();
+    expect(third.manager.list()).toEqual([]);
+  });
+
+  it("marks a recovered result delivered when agent_status shows it, and lists it as recovered", async () => {
+    const first = processOf();
+    first.manager.spawn(spec());
+    await flush();
+    first.sessions[0]!.finish();
+    await flush();
+    first.delivery.close();
+    const { orchestrator: orch, tools } = orchestrator();
+    orch.cwd = cwd;
+    orch.lastCtx.sessionManager = { getSessionId: () => "s" };
+    const { manager, delivery } = createWorkers(orch, workerHooks(), fakeFactory().factory);
+    orch.workers = manager;
+    orch.workerDelivery = delivery;
+    registerWorkerToolsFor(orch, workerHooks());
+    const list = await tools.get("agent_status").execute("s", {});
+    expect(list.content[0].text).toContain("explore-1 [completed (recovered)]");
+    const shown = await tools.get("agent_status").execute("s", { id: "explore-1" });
+    expect(shown.content[0].text).toContain("Model: p/m");
+    // Not before the tool result is on record.
+    expect(read("explore-1").delivered).toBe(false);
+    delivery.commitAcks();
+    expect(read("explore-1").delivered).toBe(true);
+  });
+
+  it("reports a worker the earlier process left running as interrupted, with its transcript and last progress", async () => {
+    const first = processOf();
+    first.manager.spawn(spec());
+    await flush();
+    first.sessions[0]!.hooks.reportProgress("read the logs");
+    await settled(first);
+    // The process dies mid-run: nothing settles it.
+    first.delivery.close();
+    const dead = read("explore-1");
+    writeFileSync(ledgerFile("explore-1"), JSON.stringify({ ...dead, pid: 2 ** 22 + 1 }));
+    const second = processOf();
+    const [record] = second.manager.list();
+    expect(record).toMatchObject({ status: "failed", recovered: "interrupted" });
+    vi.advanceTimersByTime(300);
+    const content = second.sent[0]!.message.content as string;
+    expect(content).toContain("interrupted (recovered)");
+    expect(content).toContain("last progress: read the logs");
+    expect(content).toContain(`Transcript: ${join(cwd, ".pp", "workers", "s", "explore-1.jsonl")}`);
+    second.delivery.confirm(second.sent[0]!.message.details.deliveryId);
+    second.delivery.commitAcks();
+    expect(processOf().manager.list()).toEqual([]);
+  });
+
+  const parentStart = () => Date.parse(execFileSync("ps", ["-o", "lstart=", "-p", String(process.ppid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).trim());
+
+  it("leaves a worker running in another live process to it, and reports it once that process is gone", async () => {
+    const first = processOf();
+    first.manager.spawn(spec());
+    await flush();
+    const running = { ...read("explore-1"), pid: process.ppid, start: parentStart() };
+    writeFileSync(ledgerFile("explore-1"), JSON.stringify(running));
+    const second = processOf();
+    expect(second.manager.list()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(second.manager.list()).toEqual([]);
+    // Its owner dies.
+    writeFileSync(ledgerFile("explore-1"), JSON.stringify({ ...running, pid: 2 ** 22 + 1 }));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(second.manager.list().map((record) => record.recovered)).toEqual(["interrupted"]);
+    // Nothing more to watch: no timer is left behind.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(second.manager.list()).toHaveLength(1);
+  });
+
+  it("leaves what another live process finished to it, and recovers it once that process is gone", async () => {
+    const first = processOf();
+    first.manager.spawn(spec());
+    await flush();
+    const running = { ...read("explore-1"), pid: process.ppid, start: parentStart() };
+    writeFileSync(ledgerFile("explore-1"), JSON.stringify(running));
+    const second = processOf();
+    expect(second.manager.list()).toEqual([]);
+    const finished = { ...running, status: "completed", settlement: 1, result: { status: "done", summary: "late", body: "late" } };
+    writeFileSync(ledgerFile("explore-1"), JSON.stringify(finished));
+    await vi.advanceTimersByTimeAsync(30_000);
+    // Still that process's to report: neither taken in nor written here.
+    expect(second.manager.list()).toEqual([]);
+    second.delivery.acknowledge([]);
+    second.delivery.commitAcks();
+    expect(read("explore-1")).toEqual(finished);
+    writeFileSync(ledgerFile("explore-1"), JSON.stringify({ ...finished, pid: 2 ** 22 + 1 }));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(second.manager.list()).toMatchObject([{ status: "completed", recovered: "result", result: { summary: "late" } }]);
+  });
+
+  it("keeps watching while another live process is in the session, for workers it starts later", async () => {
+    const first = processOf();
+    first.manager.spawn(spec());
+    await flush();
+    first.sessions[0]!.finish();
+    await flush();
+    first.delivery.acknowledge(first.manager.list());
+    first.delivery.commitAcks();
+    const owner = { pid: process.ppid, start: parentStart() };
+    writeFileSync(ledgerFile("explore-1"), JSON.stringify({ ...read("explore-1"), ...owner }));
+    const second = processOf();
+    await vi.advanceTimersByTimeAsync(30_000);
+    // The other process starts a worker and dies with it unfinished.
+    writeFileSync(ledgerFile("explore-9"), JSON.stringify({ ...read("explore-1"), id: "explore-9", status: "running", result: undefined, delivered: false, pid: 2 ** 22 + 1, start: 0 }));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(second.manager.list().map((record) => [record.id, record.recovered])).toEqual([["explore-9", "interrupted"]]);
+  });
+
+  it("hands workers a session switch left behind to the next process, which reports them as interrupted", async () => {
+    const first = processOf();
+    first.manager.spawn(spec());
+    await flush();
+    first.manager.shutdown();
+    first.delivery.close();
+    expect(read("explore-1")).toMatchObject({ status: "running", released: true, delivered: false });
+    // Another process at the same pid, still alive in another session, does not hold it.
+    writeFileSync(ledgerFile("explore-1"), JSON.stringify({ ...read("explore-1"), pid: process.ppid, start: parentStart() }));
+    expect(processOf().manager.list().map((record) => record.recovered)).toEqual(["interrupted"]);
+  });
+
+  it("does not take a reused pid for the worker's owner", async () => {
+    const first = processOf();
+    first.manager.spawn(spec());
+    await flush();
+    writeFileSync(ledgerFile("explore-1"), JSON.stringify({ ...read("explore-1"), pid: process.ppid, start: parentStart() - 3_600_000 }));
+    expect(processOf().manager.list().map((record) => record.recovered)).toEqual(["interrupted"]);
+  });
+
+  it("recovers a result submitted before its process died, as completed", async () => {
+    const first = processOf();
+    first.manager.spawn(spec());
+    await flush();
+    first.sessions[0]!.hooks.submitResult({ status: "done", summary: "found it", body: "a.ts:1" });
+    first.delivery.close();
+    writeFileSync(ledgerFile("explore-1"), JSON.stringify({ ...read("explore-1"), pid: 2 ** 22 + 1 }));
+    expect(processOf().manager.list()).toMatchObject([{ status: "completed", recovered: "result", result: { summary: "found it" } }]);
+  });
+
+  it("does not mark a newer settlement delivered on an older one's acknowledgement", async () => {
+    const first = processOf();
+    const record = first.manager.spawn(spec());
+    await flush();
+    first.sessions[0]!.finish();
+    await flush();
+    // Seen by the parent, not yet on record when the worker is resumed and settles again.
+    first.delivery.acknowledge([record]);
+    expect(first.manager.resume(record.id, "again")).toBe(true);
+    await flush();
+    first.sessions[0]!.finish();
+    await flush();
+    first.delivery.commitAcks();
+    expect(read("explore-1")).toMatchObject({ settlement: 2, delivered: false });
+  });
+
+  it("writes a resumed worker's new run at once, as not yet reported", async () => {
+    const first = processOf();
+    const record = first.manager.spawn(spec());
+    await flush();
+    first.sessions[0]!.finish();
+    await flush();
+    first.delivery.acknowledge([record]);
+    first.delivery.commitAcks();
+    expect(read("explore-1")).toMatchObject({ status: "completed", delivered: true });
+    expect(first.manager.resume(record.id, "again")).toBe(true);
+    expect(read("explore-1")).toMatchObject({ status: "running", delivered: false });
+  });
+
+  it("recovers every unreported worker, in messages of a bounded size", async () => {
+    const first = processOf();
+    for (let i = 0; i < 60; i++) first.manager.spawn(spec());
+    first.delivery.close();
+    for (const name of readdirSync(join(cwd, ".pp", "workers", "s")).filter((file) => file.endsWith(".worker.json"))) {
+      const file = join(cwd, ".pp", "workers", "s", name);
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), pid: 2 ** 22 + 1 }));
+    }
+    const second = processOf();
+    expect(second.manager.list()).toHaveLength(60);
+    second.delivery.flush();
+    expect(second.sent[0]!.message.details.items).toHaveLength(10);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(second.sent.flatMap((entry) => entry.message.details.items)).toHaveLength(60);
+  });
+
+  it("only reads an entry kept outside where this session now writes, and offers it again later", async () => {
+    const home = process.env.HOME;
+    process.env.HOME = cwd;
+    try {
+      const cached = join(cwd, ".cache", "pi-pi", "workers");
+      const { factory } = fakeFactory();
+      const { orchestrator: orch } = orchestrator();
+      orch.cwd = cwd;
+      orch.lastCtx.sessionManager = { getSessionId: () => "s" };
+      const { transcriptRoots } = await import("./transcripts.js");
+      const dir = join(transcriptRoots(cwd, cached)[1]!, "s");
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, "explore-1.worker.json");
+      const text = JSON.stringify({ delivered: false, version: 1, id: "explore-1", type: "explore", description: "look", model: "p/m", status: "completed", settlement: 1, createdAt: 0, toolUses: 0, pid: 2 ** 22 + 1, start: 0 });
+      writeFileSync(file, text);
+      const { manager, delivery } = createWorkers(orch, workerHooks(), factory);
+      expect(manager.list()).toMatchObject([{ id: "explore-1", recovered: "result" }]);
+      delivery.acknowledge(manager.list());
+      delivery.commitAcks();
+      expect(readFileSync(file, "utf8")).toBe(text);
+      expect(createWorkers(orch, workerHooks(), factory).manager.list()).toHaveLength(1);
+    } finally {
+      process.env.HOME = home;
+    }
+  });
+
+  it("never gives a new worker the id of a recovered one, even after that one is let go of", async () => {
+    const first = processOf();
+    for (let i = 0; i < 3; i++) first.manager.spawn(spec());
+    first.delivery.close();
+    for (const name of readdirSync(join(cwd, ".pp", "workers", "s")).filter((file) => file.endsWith(".worker.json"))) {
+      const file = join(cwd, ".pp", "workers", "s", name);
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), pid: 2 ** 22 + 1 }));
+    }
+    const second = processOf();
+    expect(second.manager.list().map((record) => record.id).sort()).toEqual(["explore-1", "explore-2", "explore-3"]);
+    // Reported, then let go of once the retention window has passed.
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+    expect(second.sent.length).toBeGreaterThan(0);
+    const fresh = second.manager.spawn(spec());
+    expect(second.manager.list().map((record) => record.id)).toEqual([fresh.id]);
+    expect(fresh.id).toBe("explore-4");
+  });
+
+  it("never lets two processes write one worker's file", async () => {
+    const first = processOf();
+    const second = processOf();
+    first.manager.spawn(spec());
+    second.manager.spawn(spec({ description: "other" }));
+    const files = readdirSync(join(cwd, ".pp", "workers", "s")).filter((file) => file.endsWith(".worker.json"));
+    expect(files).toHaveLength(2);
+    expect(files.map((file) => JSON.parse(readFileSync(join(cwd, ".pp", "workers", "s", file), "utf8")).description).sort()).toEqual(["look", "other"]);
+  });
+
+  it("gives a new worker a fresh id and file beside a recovered one", async () => {
+    const first = processOf();
+    first.manager.spawn(spec());
+    await flush();
+    first.sessions[0]!.finish();
+    await flush();
+    await settled(first);
+    first.delivery.close();
+    const second = processOf();
+    const fresh = second.manager.spawn(spec());
+    expect(fresh.id).toBe("explore-2");
+    expect(read("explore-1").status).toBe("completed");
+    expect(read("explore-2").status).toBe("running");
+  });
+});
+
+describe("a worker whose model call failed", () => {
+  it("is always reported to the parent with the error, its model and its transcript", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "pp-failed-"));
+    mkdirSync(join(cwd, ".pp"));
+    try {
+      const { factory, sessions } = fakeFactory();
+      const { orchestrator: orch, sent } = orchestrator();
+      orch.cwd = cwd;
+      orch.lastCtx.sessionManager = { getSessionId: () => "s" };
+      const { manager } = createWorkers(orch, workerHooks({ onSettled: () => { throw new Error("usage tracker broke"); } }), factory);
+      const record = manager.spawn(spec());
+      await flush();
+      sessions[0]!.error = "400 invalid request";
+      sessions[0]!.finish();
+      await flush();
+      expect(record.status).toBe("failed");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(sent).toHaveLength(1);
+      const content = sent[0]!.message.content as string;
+      expect(content).toContain("Error: 400 invalid request");
+      expect(content).toContain("Model: p/m");
+      expect(content).toContain(`Transcript: ${join(cwd, ".pp", "workers", "s", "explore-1.jsonl")}`);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("still points at a transcript that was cut off at its size cap", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "pp-capped-"));
+    mkdirSync(join(cwd, ".pp"));
+    try {
+      const { factory, sessions } = fakeFactory();
+      const { orchestrator: orch, sent } = orchestrator();
+      orch.cwd = cwd;
+      orch.lastCtx.sessionManager = { getSessionId: () => "s" };
+      const { manager, transcripts } = createWorkers(orch, workerHooks(), factory);
+      const record = manager.spawn(spec());
+      await flush();
+      transcripts!.append(record.id, { role: "user", content: "x".repeat(21 * 1024 * 1024) });
+      await transcripts!.drainAll();
+      sessions[0]!.error = "400 invalid request";
+      sessions[0]!.finish();
+      await flush();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(sent[0]!.message.content).toContain(`Transcript: ${join(cwd, ".pp", "workers", "s", "explore-1.jsonl")}`);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("is continued in place after a transient provider error instead of failing", async () => {
+    const { factory, sessions } = fakeFactory();
+    const { orchestrator: orch, sent } = orchestrator();
+    const hooks = workerHooks();
+    const { manager } = createWorkers(orch, hooks, factory);
+    const record = manager.spawn(spec());
+    await flush();
+    sessions[0]!.error = "403 forbidden\n";
+    sessions[0]!.finish();
+    await flush();
+    expect(record.status).toBe("running");
+    expect(record.step?.label).toContain("retrying after provider error (1/3)");
+    sessions[0]!.error = undefined;
+    await vi.advanceTimersByTimeAsync(15_000);
+    sessions[0]!.finish();
+    await flush();
+    expect(record.status).toBe("completed");
+    expect(hooks.onProviderFailure).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sent[0]!.message.content).not.toContain("403");
+  });
+
+  it("leaves a rate limit to the fallback's recovery", async () => {
+    const { factory, sessions } = fakeFactory();
+    const { orchestrator: orch } = orchestrator();
+    const hooks = workerHooks();
+    const { manager } = createWorkers(orch, hooks, factory);
+    const record = manager.spawn(spec());
+    await flush();
+    sessions[0]!.error = "429 rate limited";
+    sessions[0]!.finish();
+    await flush();
+    expect(record.status).toBe("failed");
+    expect(hooks.onProviderFailure).toHaveBeenCalledWith(record);
   });
 });

@@ -1,3 +1,4 @@
+import type { Ack } from "./ledger.js";
 import type { WorkerRecord } from "./types.js";
 
 export const WORKER_MESSAGE_TYPE = "pi-pi-worker";
@@ -7,6 +8,8 @@ export type DeliveryKind = "settled" | "question" | "stall";
 export interface DeliveryItem {
   kind: DeliveryKind;
   record: WorkerRecord;
+  /** For a settlement: which one, taken when it was queued. */
+  settlement?: number;
 }
 
 export interface WorkerMessageDetails {
@@ -39,8 +42,13 @@ export interface DeliveryHost {
   /** Whether the run is being held open for workers: then even a silent result goes into it, since nothing else will take it. */
   isHolding?(): boolean;
   send(message: { customType: string; content: string; display: boolean; details: WorkerMessageDetails }, options: { deliverAs?: "steer" | "nextTurn"; triggerTurn?: boolean }): void;
+  /** Settlements the root session has on disk. */
+  onDelivered?(acks: Ack[]): void;
   now(): number;
 }
+
+// A burst of results (a recovery after a restart) goes out over several turns rather than as one huge message.
+const MAX_SETTLED_PER_MESSAGE = 10;
 
 /**
  * Hands worker outcomes to the root agent without ever making it wait for
@@ -52,6 +60,11 @@ export class WorkerDelivery {
   private readonly outbox: DeliveryItem[] = [];
   /** Steered items not yet seen in the transcript; a cleared queue drops them silently. */
   private readonly inFlight = new Map<string, DeliveryItem[]>();
+  /** Every update sent and not yet seen in the transcript, however it was sent. */
+  private readonly unconfirmed = new Map<string, DeliveryItem[]>();
+  /** Settlements the parent has seen, not yet persisted on its side. */
+  private acks: Ack[] = [];
+  private readonly closers = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private sequence = 0;
@@ -60,6 +73,7 @@ export class WorkerDelivery {
 
   enqueue(item: DeliveryItem): void {
     if (this.closed) return;
+    if (item.kind === "settled" && item.settlement === undefined) item = { ...item, settlement: item.record.settlement };
     const existing = this.outbox.findIndex((entry) => entry.record.id === item.record.id && entry.kind === item.kind);
     if (existing >= 0) this.outbox.splice(existing, 1);
     this.outbox.push(item);
@@ -97,19 +111,59 @@ export class WorkerDelivery {
     this.closed = true;
     this.outbox.length = 0;
     this.inFlight.clear();
+    this.unconfirmed.clear();
+    this.acks = [];
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    for (const closer of this.closers) closer();
+    this.closers.clear();
+  }
+
+  onClose(closer: () => void): void {
+    if (this.closed) closer();
+    else this.closers.add(closer);
+  }
+
+  /** A receipt id for a message of the caller's that reports these settlements; seeing it confirmed acknowledges them. */
+  receipt(records: WorkerRecord[]): string {
+    const deliveryId = `d${++this.sequence}`;
+    if (!this.closed) this.unconfirmed.set(deliveryId, records.map((record) => ({ kind: "settled" as const, record, settlement: record.settlement })));
+    return deliveryId;
+  }
+
+  /** The parent was shown these settlements some other way (a tool result). */
+  acknowledge(records: WorkerRecord[]): void {
+    if (this.closed) return;
+    for (const record of records) this.acks.push({ record, settlement: record.settlement });
+  }
+
+  /**
+   * Reports what the parent has seen once its session has written it down:
+   * called after a turn ends, never from the event that shows it, which
+   * comes before the write.
+   */
+  commitAcks(): void {
+    if (!this.acks.length) return;
+    const acks = this.acks;
+    this.acks = [];
+    this.host.onDelivered?.(acks);
   }
 
   /** The root transcript took in a steered update. */
   confirm(deliveryId: string | undefined): void {
-    if (deliveryId) this.inFlight.delete(deliveryId);
+    if (!deliveryId) return;
+    this.inFlight.delete(deliveryId);
+    const items = this.unconfirmed.get(deliveryId);
+    if (!items) return;
+    this.unconfirmed.delete(deliveryId);
+    for (const item of items) if (item.kind === "settled") this.acks.push({ record: item.record, settlement: item.settlement });
   }
 
   /** The root run ended; steered updates it never took in were dropped with its queue. */
   requeueUnseen(): void {
     if (this.closed || this.inFlight.size === 0) return;
     const lost = [...this.inFlight.values()].flat();
+    for (const id of this.inFlight.keys()) this.unconfirmed.delete(id);
     this.inFlight.clear();
     for (const item of lost) {
       if (item.kind === "settled") item.record.undelivered = true;
@@ -135,9 +189,11 @@ export class WorkerDelivery {
       return;
     }
     const held = this.outbox.filter((item) => item.record.waitHolds > 0 && stillRelevant(item));
-    const ready = this.outbox.filter((item) => item.record.waitHolds === 0 && stillRelevant(item));
+    const relevant = this.outbox.filter((item) => item.record.waitHolds === 0 && stillRelevant(item));
+    let settled = 0;
+    const ready = relevant.filter((item) => item.kind !== "settled" || ++settled <= MAX_SETTLED_PER_MESSAGE);
     this.outbox.length = 0;
-    this.outbox.push(...held);
+    this.outbox.push(...held, ...relevant.filter((item) => !ready.includes(item)));
     if (ready.length === 0) {
       if (held.length) this.schedule(this.options.pollMs ?? 1000);
       return;
@@ -161,8 +217,9 @@ export class WorkerDelivery {
       return;
     }
     if (streaming && !silent) this.inFlight.set(deliveryId, ready);
+    this.unconfirmed.set(deliveryId, ready);
     for (const item of ready) if (item.kind === "settled") item.record.undelivered = false;
-    if (held.length) this.schedule(this.options.pollMs ?? 1000);
+    if (this.outbox.length) this.schedule(this.options.pollMs ?? 1000);
   }
 }
 
@@ -191,8 +248,13 @@ export function renderForModel(items: DeliveryItem[], now: number): string {
     }
     const result = record.result;
     const mark = record.status === "completed" ? "✓" : "✗";
-    const lines = [`${mark} ${name} · ${record.status} · ${formatDuration((record.settledAt ?? now) - (record.startedAt ?? record.createdAt))} · ${record.toolUses} tools`];
+    const lines = [`${mark} ${name} · ${statusLabel(record)} · ${formatDuration((record.settledAt ?? now) - (record.startedAt ?? record.createdAt))} · ${record.toolUses} tools`];
+    if (record.recovered) lines.push("Recovered: an earlier pi process of this session ran this worker and never reported it to you.");
     if (record.error) lines.push(`Error: ${record.error}`);
+    if (record.status === "failed" || record.recovered) {
+      lines.push(`Model: ${record.modelId}`);
+      if (record.transcript) lines.push(`Transcript: ${record.transcript}`);
+    }
     if (result) {
       lines.push(`Result (${result.status}): ${result.summary}`);
       if (result.findings?.length) {
@@ -209,6 +271,12 @@ export function renderForModel(items: DeliveryItem[], now: number): string {
     return lines.join("\n");
   });
   return `[PI-PI] Worker update. Results describe what the worker intended; verify edits before relying on them.\n\n${blocks.join("\n\n")}`;
+}
+
+/** A worker's status as the parent reads it, saying when it was read back from an earlier process. */
+export function statusLabel(record: WorkerRecord): string {
+  if (!record.recovered) return record.status;
+  return `${record.recovered === "interrupted" ? "interrupted" : record.status} (recovered)`;
 }
 
 function describe(items: DeliveryItem[], now: number): WorkerMessageDetails {

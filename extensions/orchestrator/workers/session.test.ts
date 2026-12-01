@@ -362,6 +362,18 @@ describe("child session control", () => {
     expect(worker.transcript()).toBe(session.messages);
   });
 
+  // pi's own retry already covers what its predicate (as pi-pi widened it) matches; another layer on top would multiply attempts.
+  it("leaves to the caller only errors the session's own retry does not cover, and none when that retry is off", async () => {
+    const { worker, session } = await started();
+    let enabled = true;
+    session.settingsManager = { getRetrySettings: () => ({ enabled, maxRetries: 8, baseDelayMs: 2000 }) };
+    session._isRetryableError = (message: any) => /503|overloaded/.test(message.errorMessage);
+    expect(worker.leftUnretried!("403 forbidden")).toBe(true);
+    expect(worker.leftUnretried!("503 overloaded")).toBe(false);
+    enabled = false;
+    expect(worker.leftUnretried!("403 forbidden")).toBe(false);
+  });
+
   it("switches model only to one the registry serves", async () => {
     const { worker, session } = await started();
     expect(await worker.setModel("p/nope")).toBe(false);

@@ -114,6 +114,44 @@ describe("WorkerHold", () => {
   });
 });
 
+// bb ends a pi process that has had no turn open for a while, and the workers
+// with it: there the run stays open as long as any worker is still going.
+describe("WorkerHold until workers settle", () => {
+  it("does not give up on a silent active worker, and settles once it finishes", async () => {
+    const { manager, delivery, sessions, spawn, sent } = setup();
+    spawn();
+    await vi.advanceTimersByTimeAsync(0);
+    let outcome: string | undefined;
+    void new WorkerHold().wait({ manager, delivery, signal: undefined, hasPendingMessages: () => false, idleMs: 10_000, untilSettled: true }).then((value) => { outcome = value; });
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(outcome).toBeUndefined();
+    sessions[0]!.finish();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(outcome).toBe("yield");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("still releases for the user", async () => {
+    const { manager, delivery, spawn } = setup();
+    spawn();
+    await vi.advanceTimersByTimeAsync(0);
+    let typed = false;
+    const waiting = new WorkerHold().wait({ manager, delivery, signal: undefined, hasPendingMessages: () => typed, idleMs: 10_000, untilSettled: true });
+    await vi.advanceTimersByTimeAsync(20_000);
+    typed = true;
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await waiting).toBe("released");
+  });
+
+  it("gives up on idle as before when nothing is active but a recovery decision", async () => {
+    const { manager, delivery } = setup();
+    let outcome: string | undefined;
+    void new WorkerHold().wait({ manager, delivery, signal: undefined, hasPendingMessages: () => false, idleMs: 10_000, recovering: () => 1, untilSettled: true }).then((value) => { outcome = value; });
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(outcome).toBe("idle");
+  });
+});
+
 describe("unfinishedSummary", () => {
   it("names each unfinished worker and asks for the full answer again", () => {
     const text = unfinishedSummary([{ id: "explore-1", spec: { type: "explore", description: "look" }, status: "running", progress: "half way", step: { label: "running read a.ts" } } as any]);

@@ -52,6 +52,8 @@ export interface WorkerSession {
   lastAssistantText(): string;
   /** The error text of the most recent run's terminal assistant message, if it ended in an error. */
   lastError(): string | undefined;
+  /** Whether a retry of this error is left to the caller: the session's own retry is on and does not cover it. */
+  leftUnretried?(error: string): boolean;
   contextPercent(): number | undefined;
   transcript(): unknown[];
 }
@@ -129,11 +131,17 @@ export interface WorkerRecord {
   modelId: string;
   /** How many times this record has been resumed after settling. */
   runs: number;
+  /** Counts the record's settlements, so an acknowledgement names the one it is about. */
+  settlement?: number;
   /** A settlement not yet delivered to the parent. */
   undelivered: boolean;
   /** Set while agent_wait holds this id, so the push delivery does not duplicate it. */
   waitHolds: number;
   stallWarned: boolean;
+  /** The worker's current transcript file, once it has one. */
+  transcript?: string;
+  /** Read back from an earlier pi process of the same session: its result, or the fact it never finished. */
+  recovered?: "result" | "interrupted";
 }
 
 export type WorkerEvent =

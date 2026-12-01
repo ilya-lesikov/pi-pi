@@ -1,6 +1,6 @@
 import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { formatDuration } from "./delivery.js";
+import { formatDuration, statusLabel } from "./delivery.js";
 import type { WaitOutcome, WorkerManager } from "./manager.js";
 import { ACTIVE_STATUSES, type WorkerRecord, type WorkerSpawnSpec } from "./types.js";
 
@@ -216,7 +216,7 @@ function progressLine(record: WorkerRecord, now: number): string {
 
 export function statusLine(record: WorkerRecord, now: number): string {
   const elapsed = formatDuration((record.settledAt ?? now) - (record.startedAt ?? record.createdAt));
-  const parts = [`${record.id} [${record.status}]`, `${record.spec.type}: ${record.spec.description}`, elapsed, `${record.toolUses} tools`];
+  const parts = [`${record.id} [${statusLabel(record)}]`, `${record.spec.type}: ${record.spec.description}`, elapsed, `${record.toolUses} tools`];
   if (record.status === "running") parts.push(`turn ${record.turns + 1}`);
   if (record.status === "running" && record.step) parts.push(`${record.step.label} for ${formatDuration(now - record.step.since)}`);
   if (record.question) parts.push(`asks: ${record.question.text}`);
@@ -231,6 +231,10 @@ export function statusDetail(record: WorkerRecord, now: number): string {
   if (record.progress) lines.push(`Progress: ${record.progress}`);
   if (record.status === "running" && record.outputTail.trim()) lines.push(`Latest output: …${record.outputTail.replace(/\s+/g, " ").trim()}`);
   if (record.error) lines.push(`Error: ${record.error}`);
+  if (record.status === "failed" || record.recovered) {
+    lines.push(`Model: ${record.modelId}`);
+    if (record.transcript) lines.push(`Transcript: ${record.transcript}`);
+  }
   const result = record.result;
   if (result && !ACTIVE_STATUSES.has(record.status)) {
     lines.push(`Result (${result.status}): ${result.summary}`);

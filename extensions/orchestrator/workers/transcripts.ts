@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getLogger } from "../log.js";
+import { hasUndelivered } from "./ledger.js";
 
 const MAX_BYTES = 20 * 1024 * 1024;
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -40,12 +41,24 @@ export class TranscriptStore {
     private readonly cacheRoot = join(homedir(), ".cache", "pi-pi", "workers"),
   ) {}
 
-  /** The directory transcripts go to, decided on first use: under .pp when git ignores it there, else in the user's cache. */
-  private directory(): string | null {
-    if (this.root !== undefined) return this.root;
+  private candidates(): { local: string; fallback: string } {
     const session = this.sessionId.replace(/[^A-Za-z0-9._-]/g, "_") || "session";
-    const local = join(this.cwd, ".pp", "workers", session);
-    const fallback = join(this.cacheRoot, createHash("sha256").update(this.cwd).digest("hex").slice(0, 16), session);
+    return {
+      local: join(this.cwd, ".pp", "workers", session),
+      fallback: join(this.cacheRoot, createHash("sha256").update(this.cwd).digest("hex").slice(0, 16), session),
+    };
+  }
+
+  /** Where an earlier process of this session may have written, without deciding (or creating) anything. */
+  existingDirectories(): string[] {
+    const { local, fallback } = this.candidates();
+    return [local, fallback].filter((dir) => existsSync(dir));
+  }
+
+  /** The directory transcripts go to, decided on first use: under .pp when git ignores it there, else in the user's cache. */
+  directory(): string | null {
+    if (this.root !== undefined) return this.root;
+    const { local, fallback } = this.candidates();
     let chosen = local;
     if (/\s/.test(local)) chosen = fallback;
     else if (!ensureIgnored(join(this.cwd, ".pp"))) {
@@ -187,7 +200,11 @@ function ensureIgnored(ppDir: string): boolean {
   }
 }
 
-/** Deletes transcripts nobody has written to for a week; a live session's files are always newer than that. */
+/**
+ * Deletes transcripts nobody has written to for a week; a live session's files
+ * are always newer than that. A session with a worker result its parent never
+ * took in is kept for the process that resumes it.
+ */
 export async function pruneTranscripts(roots: string[], now = Date.now()): Promise<void> {
   for (const root of roots) {
     let sessions: string[];
@@ -202,7 +219,7 @@ export async function pruneTranscripts(roots: string[], now = Date.now()): Promi
         const files = await readdir(dir);
         let newest = (await stat(dir)).mtimeMs;
         for (const file of files) newest = Math.max(newest, (await stat(join(dir, file))).mtimeMs);
-        if (now - newest > MAX_AGE_MS) await rm(dir, { recursive: true, force: true });
+        if (now - newest > MAX_AGE_MS && !hasUndelivered(dir)) await rm(dir, { recursive: true, force: true });
       } catch {}
     }
   }

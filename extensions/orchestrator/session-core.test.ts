@@ -10,6 +10,7 @@ import { createUsageTracker } from "./usage-tracker.js";
 import initExtension from "./index.js";
 import { listAgentDefinitions } from "./agents/registry.js";
 import { takenOverByFallback } from "./rate-limit-fallback.js";
+import { attachHost } from "./notices.js";
 
 const ORCHESTRATOR_KEY = Symbol.for("pi-pi:orchestrator-initialized");
 
@@ -828,6 +829,56 @@ describe("session-first core", () => {
     await emit(pi, "session_shutdown", {}, ctx);
   });
 
+  // bb ends a pi process with no turn open after a while, and every in-process worker with it.
+  it.each([
+    ["under bb, holds a silent worker's run past the idle limit until it finishes", true],
+    ["elsewhere, gives up on a silent worker after the idle limit", false],
+  ])("%s", async (_case, bb) => {
+    if (bb) process.env.BB_THREAD_ID = "thr_1";
+    attachHost({ mode: "rpc" });
+    vi.useFakeTimers();
+    try {
+      const { pi, orchestrator, sessions, ctx } = workerHarness();
+      ctx.mode = "rpc";
+      ctx.signal = new AbortController().signal;
+      // A stall warning would end the hold into a turn of its own, and the hung-request
+      // watchdog would kill the worker; the silence alone is what is tested.
+      orchestrator.config!.performance.internals.workerStallWarn = 0;
+      orchestrator.config!.performance.internals.workerModelStale = 0;
+      orchestrator.workers!.spawn(workerSpec());
+      await vi.advanceTimersByTimeAsync(0);
+      sessions[0]!.hooks.onEvent();
+      await emit(pi, "turn_start", {}, ctx);
+      let done = false;
+      const ended = emit(pi, "turn_end", { message: { stopReason: "stop", content: [{ type: "text", text: "Waiting." }] } }, ctx).then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      expect(done).toBe(!bb);
+      expect(orchestrator.holdingRun).toBe(bb);
+      sessions[0]!.finish("x");
+      await vi.advanceTimersByTimeAsync(1_000);
+      await ended;
+      expect(orchestrator.holdingRun).toBe(false);
+      await emit(pi, "session_shutdown", {}, ctx);
+    } finally {
+      vi.useRealTimers();
+      delete process.env.BB_THREAD_ID;
+      attachHost({ mode: "tui" });
+    }
+  });
+
+  // pi writes a message to the session file only after its message_end handlers return.
+  it("records what the parent was shown as delivered only once the turn or run has ended", async () => {
+    const { pi, orchestrator, ctx } = workerHarness();
+    const commit = vi.spyOn(orchestrator.workerDelivery!, "commitAcks");
+    await emit(pi, "message_end", { message: { role: "custom", customType: "pi-pi-worker", details: { deliveryId: "d1" } } }, ctx);
+    expect(commit).not.toHaveBeenCalled();
+    await emit(pi, "turn_end", { message: { stopReason: "stop", content: [] } }, ctx);
+    expect(commit).toHaveBeenCalledTimes(1);
+    await emit(pi, "agent_settled", {}, ctx);
+    expect(commit).toHaveBeenCalledTimes(2);
+    await emit(pi, "session_shutdown", {}, ctx);
+  });
+
   it("never holds in the terminal, and outside it never wakes an idle session with a result", async () => {
     const terminal = workerHarness();
     terminal.orchestrator.workers!.spawn(workerSpec());
@@ -999,6 +1050,38 @@ describe("session-first core", () => {
       expect(summary![0].content).toContain("did not finish");
       expect(summary![1]).toEqual({ deliverAs: "followUp", triggerTurn: true });
       expect(pi.sendMessage.mock.calls.some((call: any[]) => call[0].customType === "pi-pi-worker")).toBe(false);
+      await emit(pi, "session_shutdown", {}, ctx);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("without a UI, acknowledges the workers it stopped only once their summary is in the session", async () => {
+    vi.useFakeTimers();
+    try {
+      const { pi, orchestrator, ctx } = workerHarness();
+      orchestrator.config.performance.internals.workerStartTimeout = 0;
+      orchestrator.config.performance.internals.workerModelStale = 0;
+      orchestrator.config.performance.internals.workerStallWarn = 0;
+      ctx.mode = "print";
+      ctx.signal = new AbortController().signal;
+      const commit = vi.spyOn(orchestrator.workerDelivery!, "commitAcks");
+      const onDelivered = vi.fn();
+      (orchestrator.workerDelivery as any).host.onDelivered = onDelivered;
+      orchestrator.workers!.spawn(workerSpec());
+      await vi.advanceTimersByTimeAsync(0);
+      await emit(pi, "turn_start", {}, ctx);
+      const ended = emit(pi, "turn_end", { message: { stopReason: "stop", content: [{ type: "text", text: "Waiting." }] } }, ctx);
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000 + 1000);
+      await ended;
+      // Queued is not received: nothing is acknowledged until the summary shows up in the session.
+      orchestrator.workerDelivery!.commitAcks();
+      expect(onDelivered).not.toHaveBeenCalled();
+      const summary = pi.sendMessage.mock.calls.find((call: any[]) => call[0].customType === "pp-continuation")![0];
+      await emit(pi, "message_end", { message: { role: "custom", ...summary } }, ctx);
+      await emit(pi, "turn_end", { message: { stopReason: "stop", content: [] } }, ctx);
+      expect(commit).toHaveBeenCalled();
+      expect(onDelivered).toHaveBeenCalledWith([expect.objectContaining({ settlement: 1 })]);
       await emit(pi, "session_shutdown", {}, ctx);
     } finally {
       vi.useRealTimers();

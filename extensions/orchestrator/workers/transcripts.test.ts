@@ -108,6 +108,23 @@ describe("pruneTranscripts", () => {
   });
 });
 
+describe("pruneTranscripts and worker state", () => {
+  it("keeps a week-old session folder that still holds a result its parent never took in", async () => {
+    const root = join(cwd, ".pp", "workers");
+    const old = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    for (const [name, delivered] of [["pending", false], ["done", true]] as const) {
+      const dir = join(root, name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "w-1.worker.json"), JSON.stringify({ delivered, version: 1, id: "w-1", status: "completed" }));
+      utimesSync(join(dir, "w-1.worker.json"), old / 1000, old / 1000);
+      utimesSync(dir, old / 1000, old / 1000);
+    }
+    await pruneTranscripts([root]);
+    expect(existsSync(join(root, "pending"))).toBe(true);
+    expect(existsSync(join(root, "done"))).toBe(false);
+  });
+});
+
 describe("TranscriptStore, round two", () => {
   it("treats a later negation as not ignoring workers", async () => {
     writeFileSync(join(cwd, ".pp", ".gitignore"), "*\n!workers/\n");

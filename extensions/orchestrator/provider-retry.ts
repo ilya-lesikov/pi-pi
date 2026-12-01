@@ -106,6 +106,18 @@ export function isRequestTooLargeError(message?: string): boolean {
   return /\b(?:status(?:\s*code)?|http)\b[^\d]{0,12}413\b|\b413\b[\s:\u2013\u2014-]*(?:request|payload|entity|content|body)/i.test(message);
 }
 
+/**
+ * A failed model call that may well succeed if the same conversation is sent
+ * again a little later: a gateway's 403 or 408, a 5xx, an overloaded model, or
+ * a connection that dropped. A spent quota, a refused size, and a refusal that
+ * names its reason (a bad credential, an expired subscription, a policy) never are.
+ */
+export function isTransientProviderError(message?: string): boolean {
+  if (typeof message !== "string" || isSpentQuota(message) || isRequestTooLargeError(message)) return false;
+  if (/\b401\b|authentication_error|permission_error|access_denied|has been revoked|expired|invalid[ _-]?(?:api[ _-]?key|token)|unauthorized|not allowed|not permitted|polic(?:y|ies)/i.test(message)) return false;
+  return /\b(?:403|408|429|5\d\d)\b|forbidden|overloaded|too many requests|service.?unavailable|bad gateway|gateway.?time|server.?error|internal.?error|network|socket|connection|terminated|timed?.?out|timeout|fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN/i.test(message);
+}
+
 // A gateway that reports a spent quota alongside a status is out of money, not
 // out of room or out of connection, and nothing here can make the next attempt
 // land.

@@ -9,7 +9,12 @@ import { WorkerManager } from "./manager.js";
 import { createChildSessionFactory } from "./session.js";
 import { paseoStatus, registerWorkerTools } from "./tools.js";
 import { TranscriptStore } from "./transcripts.js";
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
+import { ledgerFileFor, recoveredRecord, unreportedEntries, WorkerLedger } from "./ledger.js";
 import { currentHost, notice } from "../notices.js";
+import { isTransientProviderError } from "../provider-retry.js";
+import { isRateLimitError } from "../rate-limit-fallback.js";
 import type { WorkerEvent, WorkerRecord, WorkerSessionFactory, WorkerSpawnSpec } from "./types.js";
 
 export interface WorkerHooks {
@@ -49,6 +54,7 @@ export function createWorkers(orchestrator: Orchestrator, hooks: WorkerHooks, cr
   const ctx = () => orchestrator.lastCtx;
   const sessionId = ctx()?.sessionManager?.getSessionId?.();
   const transcripts = orchestrator.cwd && sessionId ? new TranscriptStore(orchestrator.cwd, sessionId, (message) => notice(ctx(), message, "warning")) : null;
+  const ledger = transcripts ? new WorkerLedger() : null;
   const manager = new WorkerManager({
     onMessage: (record, message) => {
       transcripts?.append(record.id, message);
@@ -68,6 +74,10 @@ export function createWorkers(orchestrator: Orchestrator, hooks: WorkerHooks, cr
     startTimeoutMs: () => config()?.performance?.internals?.workerStartTimeout ?? 0,
     modelStaleMs: () => config()?.performance?.internals?.workerModelStale ?? 0,
     questionTimeoutMs: () => config()?.performance?.internals?.workerQuestionTimeout ?? 10 * 60_000,
+    // A rate limit is pi's to retry and the fallback's to route around.
+    isTransientError: (error) => isTransientProviderError(error) && !isRateLimitError(error),
+    onPruned: (record) => ledger?.forget(record),
+    onShutdown: () => ledger?.release(),
   });
   const delivery = new WorkerDelivery({
     // mainTurnInFlight spans one turn; between turns and while compacting the
@@ -92,10 +102,45 @@ export function createWorkers(orchestrator: Orchestrator, hooks: WorkerHooks, cr
     // bb shows a custom message as its raw text, and its plugin shows the
     // workers already; the model gets the update either way.
     send: (message, options) => orchestrator.pi.sendMessage((currentHost().id === "bb" ? { ...message, display: false } : message) as any, options as any),
+    onDelivered: (acks) => ledger?.delivered(acks),
     now: () => Date.now(),
   });
-  manager.subscribe((event) => onWorkerEvent(event, manager, hooks, delivery, transcripts));
+  manager.subscribe((event) => onWorkerEvent(event, manager, hooks, delivery, transcripts, ledger));
+  if (transcripts && ledger) recoverOtherProcesses(manager, delivery, transcripts, ledger);
   return { manager, delivery, transcripts };
+}
+
+const RESCAN_MS = 30_000;
+
+/**
+ * Hands the parent what another pi process of this session never reported:
+ * settlements it did not take in, and workers that process left unfinished.
+ * Workers still going in a live process are looked at again until they are
+ * done there or that process is gone. Each goes out once; the parent having
+ * it on record marks its entry delivered.
+ */
+function recoverOtherProcesses(manager: WorkerManager, delivery: WorkerDelivery, transcripts: TranscriptStore, ledger: WorkerLedger): void {
+  // Entries kept outside where this session now writes are only read, and so
+  // are offered again by every later process until they are taken in there.
+  const readOnly = new Set<string>();
+  const scan = (): number => {
+    const home = transcripts.directory();
+    const { found, waiting } = unreportedEntries(transcripts.existingDirectories(), (file) => ledger.owns(file) || readOnly.has(file));
+    const now = Date.now();
+    for (const { file, entry } of found) {
+      const record = manager.adopt(recoveredRecord(entry, now));
+      if (dirname(file) === home) ledger.track(record, file, true);
+      else readOnly.add(file);
+      delivery.enqueue({ kind: "settled", record });
+    }
+    return waiting;
+  };
+  if (!scan()) return;
+  const timer = setInterval(() => {
+    if (!scan()) clearInterval(timer);
+  }, RESCAN_MS);
+  timer.unref?.();
+  delivery.onClose(() => clearInterval(timer));
 }
 
 /** Running under Paseo: its pi adapter turns these into native sub-agent cards that follow the transcript. */
@@ -140,31 +185,46 @@ function paseoUpdate(record: WorkerRecord, transcripts: TranscriptStore | null, 
   void next.finally(() => { if (paseoQueues.get(record.id) === next) paseoQueues.delete(record.id); });
 }
 
-function onWorkerEvent(event: WorkerEvent, manager: WorkerManager, hooks: WorkerHooks, delivery: WorkerDelivery, transcripts: TranscriptStore | null): void {
+function onWorkerEvent(event: WorkerEvent, manager: WorkerManager, hooks: WorkerHooks, delivery: WorkerDelivery, transcripts: TranscriptStore | null, ledger: WorkerLedger | null): void {
   const { record } = event;
   switch (event.type) {
     case "created":
       transcripts?.open(record.id);
+      record.transcript = transcripts?.fileFor(record.id);
+      ledger?.track(record, ledgerFileFor(record.transcript));
       getTracer()?.openSubagent({ subagentId: record.id, type: record.spec.type, description: record.spec.description, parentToolCallId: record.spec.parentToolCallId, depth: 1 });
       break;
     case "started":
       if (record.runs > 1) {
         transcripts?.rotate(record.id);
+        record.transcript = transcripts?.fileFor(record.id) ?? record.transcript;
         paseoUpdate(record, transcripts, hooks.sendMessage ?? (() => {}));
       }
+      ledger?.sync(record);
+      break;
+    case "changed":
+      ledger?.sync(record);
       break;
     case "settled": {
-      paseoUpdate(record, transcripts, hooks.sendMessage ?? (() => {}));
-      getTracer()?.traceSubagent(record.id, "subagent_settled", {
-        status: record.status,
-        error: record.error,
-        result: record.result,
-        tokens: record.runUsage,
-        durationMs: (record.settledAt ?? Date.now()) - (record.startedAt ?? record.createdAt),
-        toolUses: record.toolUses,
-        modelId: record.modelId,
-      });
-      hooks.onSettled(record);
+      // Only a file that is really there: one whose creation failed is not worth pointing at; one cut off at its size cap still is.
+      if (transcripts) record.transcript = transcripts.fileFor(record.id) ?? (record.transcript && existsSync(record.transcript) ? record.transcript : undefined);
+      ledger?.sync(record);
+      // Bookkeeping that fails must not cost the parent the update below.
+      try {
+        paseoUpdate(record, transcripts, hooks.sendMessage ?? (() => {}));
+        getTracer()?.traceSubagent(record.id, "subagent_settled", {
+          status: record.status,
+          error: record.error,
+          result: record.result,
+          tokens: record.runUsage,
+          durationMs: (record.settledAt ?? Date.now()) - (record.startedAt ?? record.createdAt),
+          toolUses: record.toolUses,
+          modelId: record.modelId,
+        });
+        hooks.onSettled(record);
+      } catch (error: any) {
+        getLogger().error({ s: "agents", id: record.id, err: error?.message }, "recording a settled worker failed");
+      }
       const deliver = () => delivery.enqueue({ kind: "settled", record });
       if (record.status !== "failed" || !record.error) {
         deliver();
@@ -278,7 +338,10 @@ export function registerWorkerToolsFor(orchestrator: Orchestrator, hooks: Worker
     paseoCards,
     prepareSpawn: (params, toolCallId, ctx) => prepareSpawn(orchestrator, hooks, params, toolCallId, ctx),
     consumed: (records, kind = "settled") => {
-      if (kind === "settled") orchestrator.workers?.markDelivered(records);
+      if (kind === "settled") {
+        orchestrator.workers?.markDelivered(records);
+        orchestrator.workerDelivery?.acknowledge(records);
+      }
       orchestrator.workerDelivery?.forget(records.map((record) => record.id), kind);
     },
   });

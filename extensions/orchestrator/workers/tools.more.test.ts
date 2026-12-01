@@ -194,6 +194,6 @@ describe("statusLine / statusDetail", () => {
 
   it("shows a settled worker's summary and error, and no running details", () => {
     const record = base({ status: "failed", startedAt: 1000, settledAt: 4000, error: "boom", outputTail: "tail", result: { status: "partial", summary: "same", body: "same" } });
-    expect(statusDetail(record, 10_000)).toBe("w-1 [failed] · explore: d · 3s · 2 tools · same\nError: boom\nResult (partial): same");
+    expect(statusDetail(record, 10_000)).toBe("w-1 [failed] · explore: d · 3s · 2 tools · same\nError: boom\nModel: p/m\nResult (partial): same");
   });
 });

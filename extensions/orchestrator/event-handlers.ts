@@ -3,7 +3,7 @@ import { Type } from "@sinclair/typebox";
 import { getAgentDir, SettingsManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { loadConfig, getDefaultConfig, normalizeConfigDurations, readLspServerLayers } from "./config.js";
 import { getLogger, initSessionLogger, setLogLevel, flushLogs } from "./log.js";
-import { attachHost, notice, registerNotices } from "./notices.js";
+import { attachHost, currentHost, notice, registerNotices } from "./notices.js";
 import { initTracer, finalizeTracer, getTracer } from "./tracer.js";
 import { forgetMissingCbmBin, registerCbmTools } from "./cbm.js";
 import { registerExaTools } from "./exa.js";
@@ -549,6 +549,7 @@ async function holdForWorkers(orchestrator: Orchestrator, ctx: any, message: any
       hasPendingMessages: () => ctx.hasPendingMessages?.() ?? false,
       recovering: recoveringWorkers,
       idleMs: headless ? HOLD_IDLE_MS.headless : HOLD_IDLE_MS.rpc,
+      untilSettled: currentHost().id === "bb",
     });
   } finally {
     orchestrator.holdingRun = false;
@@ -566,8 +567,10 @@ async function holdForWorkers(orchestrator: Orchestrator, ctx: any, message: any
   manager.markDelivered(unfinished);
   delivery.forget(unfinished.map((record) => record.id), "settled");
   await orchestrator.workerTranscripts?.drainAll().catch(() => {});
+  // Acknowledged once the summary shows up in the parent's session; one that never does leaves them to the next process.
+  const deliveryId = delivery.receipt(unfinished);
   try {
-    orchestrator.pi.sendMessage({ customType: "pp-continuation", content: unfinishedSummary(unfinished), display: false }, { deliverAs: "followUp", triggerTurn: true });
+    orchestrator.pi.sendMessage({ customType: "pp-continuation", content: unfinishedSummary(unfinished), display: false, details: { deliveryId } }, { deliverAs: "followUp", triggerTurn: true });
   } catch {}
   return false;
 }
@@ -708,12 +711,13 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
   registerLspWarmup(pi, () => orchestrator.lsp, () => orchestrator.config?.lsp.diagnosticsAfterEdit ?? false);
   pi.on("message_end", async (event: any) => {
     const message = event?.message;
-    if (message?.role === "custom" && message.customType === WORKER_MESSAGE_TYPE) orchestrator.workerDelivery?.confirm(message.details?.deliveryId);
+    if (message?.role === "custom" && (message.customType === WORKER_MESSAGE_TYPE || message.customType === "pp-continuation")) orchestrator.workerDelivery?.confirm(message.details?.deliveryId);
   });
   // Settled, not agent_end: a retry or a queued continuation after agent_end
   // still injects what is queued, and re-sending it then would duplicate it.
   pi.on("agent_settled", async () => {
     orchestrator.workerDelivery?.requeueUnseen();
+    orchestrator.workerDelivery?.commitAcks();
   });
 
   pi.on("session_start", async (event, ctx) => {
@@ -878,6 +882,8 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
   });
 
   pi.on("turn_end", async (event: any, ctx) => {
+    // Every message of the turn is in the session file by now.
+    orchestrator.workerDelivery?.commitAcks();
     orchestrator.mainTurnInFlight = false;
     orchestrator.mainTurnRecovering = false;
     orchestrator.mainTurnToolInFlight = 0;

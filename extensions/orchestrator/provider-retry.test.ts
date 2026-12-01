@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { ensureProviderRetrySettings, isRequestTooLargeError, isUnrecognizedTransportError, leaveRetriesTo, patchRetryPredicate, readProviderRetry } from "./provider-retry.js";
+import { ensureProviderRetrySettings, isRequestTooLargeError, isTransientProviderError, isUnrecognizedTransportError, leaveRetriesTo, patchRetryPredicate, readProviderRetry } from "./provider-retry.js";
 import { PromptGuard, registerPromptGuard } from "./promptcap/guard.js";
 
 describe("provider retry settings", () => {
@@ -180,5 +180,40 @@ describe("pi's retry predicate", () => {
     patchRetryPredicate(prototype);
 
     expect(prototype._isRetryableError({ stopReason: "error", errorMessage: "413 Request body too large" })).toBe(true);
+  });
+});
+
+// A worker that dies on one of these is continued from its transcript after a
+// backoff; one that would fail the same way again is reported at once.
+describe("isTransientProviderError", () => {
+  it.each([
+    "403 forbidden\n",
+    "408 Request Timeout",
+    "429 too many requests",
+    "502 Bad Gateway",
+    "529 overloaded_error",
+    "Overloaded",
+    "fetch failed",
+    "socket hang up",
+    "terminated",
+    "Request timed out.",
+    "read ECONNRESET",
+  ])("counts %j as transient", (message) => {
+    expect(isTransientProviderError(message)).toBe(true);
+  });
+
+  it.each([
+    undefined,
+    "400 invalid_request_error: messages: text content blocks must be non-empty",
+    "401 authentication_error",
+    "403 permission_error: OAuth token has been revoked",
+    "403 access_denied: subscription expired",
+    "403 Forbidden: model not allowed for this account",
+    "403 Forbidden: blocked by organization policy",
+    "429 insufficient_quota: You exceeded your current quota, please check your plan and billing",
+    "413 Request Entity Too Large",
+    "Unknown model p/m",
+  ])("does not count %j as transient", (message) => {
+    expect(isTransientProviderError(message)).toBe(false);
   });
 });

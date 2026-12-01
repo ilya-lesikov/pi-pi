@@ -270,6 +270,11 @@ class ChildSession implements WorkerSession {
     return message.errorMessage || "The model provider returned an unspecified error.";
   }
 
+  leftUnretried(error: string): boolean {
+    if (!this.session.settingsManager.getRetrySettings().enabled) return false;
+    return !(this.session as any)._isRetryableError?.({ role: "assistant", stopReason: "error", errorMessage: error, content: [] });
+  }
+
   contextPercent(): number | undefined {
     const percent = this.session.getContextUsage()?.percent;
     return typeof percent === "number" ? percent : undefined;

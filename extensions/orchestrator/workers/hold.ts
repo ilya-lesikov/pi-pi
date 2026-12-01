@@ -24,6 +24,11 @@ export interface HoldHost {
   /** Whether the user submitted a message pi has not yet taken in. */
   hasPendingMessages(): boolean;
   idleMs: number;
+  /**
+   * Never give up while a worker is active. For a host that ends the process
+   * once no turn is open for a while (bb), which would take the workers with it.
+   */
+  untilSettled?: boolean;
   now?: () => number;
 }
 
@@ -84,6 +89,7 @@ export class WorkerHold {
         if (active.some((record) => record.question)) return finish("released");
         if (!active.length && !recovering() && delivery.pending() === 0) return finish("settled");
         this.lastActivity = Math.max(this.lastActivity, lastWorkerActivity());
+        if (host.untilSettled && active.length) return;
         if (this.now() - this.lastActivity >= host.idleMs) finish("idle");
       };
       const onAbort = () => finish("released");

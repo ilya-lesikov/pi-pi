@@ -19,6 +19,14 @@ export interface WorkerManagerOptions {
   /** Finished records kept for inspection and resume. */
   retainMs?: number;
   retainMax?: number;
+  /** Whether a model call that ended on this error is worth continuing the worker after; nothing is retried when unset. */
+  isTransientError?: (error: string) => boolean;
+  /** The wait before each continuation after a transient error; how many there are is the attempt budget. */
+  errorRetryDelaysMs?: number[];
+  /** A settled record let go of. */
+  onPruned?: (record: WorkerRecord) => void;
+  /** The manager is going away; its records are still as they were. */
+  onShutdown?: () => void;
   now?: () => number;
 }
 
@@ -33,6 +41,7 @@ const SUBMIT_REMINDER = "[PI-PI] You ended without calling submit_result. Call i
 const CONTINUE_STALLED = "[PI-PI] Your last model request hung without a response and was abandoned. Continue exactly where you left off; do not redo finished work.";
 // A provider that hangs every request is not going to answer the third one either.
 const MAX_STALE_RETRIES = 2;
+const ERROR_RETRY_DELAYS_MS = [15_000, 60_000, 180_000];
 
 interface Live {
   session?: WorkerSession;
@@ -52,6 +61,8 @@ interface Live {
   staleRetries?: number;
   /** Tools run in parallel, so one finishing says nothing about the others. */
   toolsRunning?: number;
+  /** Ends the wait before a continuation after a provider error early. */
+  retryWait?: () => void;
 }
 
 /**
@@ -245,6 +256,11 @@ export class WorkerManager {
     }
     if (live.stopTimer) return true;
     live.settledStatus = reason;
+    // Between model calls there is no run to steer: the wait ends and the worker settles as it is.
+    if (live.retryWait) {
+      live.retryWait();
+      return true;
+    }
     if (record.question && live.questionResolve) {
       const resolve = live.questionResolve;
       this.clearQuestion(record, live);
@@ -283,6 +299,7 @@ export class WorkerManager {
 
   /** Disposes every retained session; for a parent session that is going away. */
   shutdown(): void {
+    this.options.onShutdown?.();
     // Nobody is left to tell: the kills below must not reach a delivery or a
     // UI bound to the session being torn down.
     this.listeners.clear();
@@ -350,6 +367,19 @@ export class WorkerManager {
   /** Marks settlements as seen by the parent so they are not pushed again. */
   markDelivered(records: WorkerRecord[]): void {
     for (const record of records) record.undelivered = false;
+  }
+
+  /** Takes in a settled worker read back from an earlier process, under a free id. It has no session to resume. */
+  adopt(record: WorkerRecord): WorkerRecord {
+    let id = record.id;
+    for (let n = 2; this.records.has(id); n++) id = `${record.id}~${n}`;
+    record.id = id;
+    // A new worker must never take a recovered one's id, even after that one is let go of.
+    const n = Number(/-(\d+)(?:~\d+)?$/.exec(id)?.[1]);
+    if (Number.isFinite(n)) this.counter = Math.max(this.counter, n);
+    this.records.set(id, record);
+    this.emit({ type: "changed", record });
+    return record;
   }
 
   private nextId(type: string): string {
@@ -420,16 +450,34 @@ export class WorkerManager {
         }
         return live.epoch === epoch && record.status === "running";
       };
-      if (!await run(prompt)) return;
-      const error = session.lastError();
-      if (error && !live.settledStatus) {
-        this.settle(record, "failed", error);
-        return;
-      }
+      // The attempt budget spans the whole run, the reminder turn included.
+      const delays = this.options.errorRetryDelaysMs ?? ERROR_RETRY_DELAYS_MS;
+      let attempt = 0;
+      /** Continues the worker past transient provider errors; false once the run has been settled. */
+      const ranThrough = async (): Promise<boolean> => {
+        let error = session.lastError();
+        while (error && !live.settledStatus && !record.result && attempt < delays.length && this.options.isTransientError?.(error) && session.leftUnretried?.(error) !== false) {
+          attempt++;
+          await this.waitToRetry(record, live, error, attempt, delays.length, delays[attempt - 1]!);
+          if (live.epoch !== epoch || record.status !== "running") return false;
+          if (live.settledStatus) {
+            this.settle(record, live.settledStatus, error);
+            return false;
+          }
+          if (!await run(continueAfterError(error))) return false;
+          error = session.lastError();
+        }
+        if (error && !live.settledStatus) {
+          this.settle(record, "failed", error);
+          return false;
+        }
+        return true;
+      };
+      if (!await run(prompt) || !await ranThrough()) return;
       // Only a schema the parent consumes, or an answer with no text at all, is
       // worth another turn; otherwise the final text stands in for the result.
       if (!record.result && !live.settledStatus && (record.spec.resultSchema || !session.lastAssistantText().trim())) {
-        if (!await run(SUBMIT_REMINDER)) return;
+        if (!await run(SUBMIT_REMINDER) || !await ranThrough()) return;
       }
       if (!record.result) {
         const text = session.lastAssistantText().trim() || record.lastText.trim();
@@ -440,6 +488,23 @@ export class WorkerManager {
       if (live.epoch !== epoch || record.status !== "running") return;
       this.settle(record, live.settledStatus ?? "failed", error?.message ?? String(error));
     }
+  }
+
+  /** Counts as activity throughout, so neither the stall warning nor a held run gives up on the worker meanwhile. */
+  private waitToRetry(record: WorkerRecord, live: Live, error: string, attempt: number, attempts: number, delayMs: number): Promise<void> {
+    this.setStep(record, `retrying after provider error (${attempt}/${attempts}): ${oneLine(error, 120)}`);
+    this.touch(record);
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        if (live.retryWait === done) live.retryWait = undefined;
+        record.lastEventAt = this.now();
+        resolve();
+      };
+      const timer = setTimeout(done, delayMs);
+      timer.unref?.();
+      live.retryWait = done;
+    });
   }
 
   private hooks(record: WorkerRecord, epoch: number): WorkerSessionHooks {
@@ -594,6 +659,7 @@ export class WorkerManager {
     const now = this.now();
     record.status = status;
     record.settledAt = now;
+    record.settlement = (record.settlement ?? 0) + 1;
     record.lastEventAt = now;
     record.activity = undefined;
     record.startPhase = undefined;
@@ -614,6 +680,7 @@ export class WorkerManager {
     if (live.questionTimer) clearTimeout(live.questionTimer);
     if (live.startTimer) clearTimeout(live.startTimer);
     live.stopTimer = live.questionTimer = live.startTimer = undefined;
+    live.retryWait?.();
   }
 
   private ensureTicker(): void {
@@ -633,7 +700,7 @@ export class WorkerManager {
     const warnMs = this.options.stallWarnMs();
     const staleMs = this.options.modelStaleMs?.() ?? 0;
     for (const record of this.list()) {
-      if (record.status !== "running" || record.question) continue;
+      if (record.status !== "running" || record.question || this.live.get(record.id)?.retryWait) continue;
       const silent = now - record.lastEventAt;
       if (staleMs > 0 && silent >= staleMs && !this.live.get(record.id)?.toolsRunning && record.startPhase === undefined) {
         this.abandonStaleRequest(record, silent);
@@ -688,6 +755,7 @@ export class WorkerManager {
       if (live) this.clearTimers(live);
       this.live.delete(record.id);
       this.records.delete(record.id);
+      this.options.onPruned?.(record);
     }
   }
 
@@ -706,6 +774,15 @@ export class WorkerManager {
 
 function emptyUsage(): WorkerUsage {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+}
+
+function oneLine(text: string, max: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+function continueAfterError(error: string): string {
+  return `[PI-PI] Your last model call failed with a provider error (${oneLine(error, 200)}). Continue exactly where you left off; do not redo finished work.`;
 }
 
 function firstLine(text: string): string {
