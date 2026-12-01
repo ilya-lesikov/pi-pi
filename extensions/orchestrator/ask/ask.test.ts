@@ -558,6 +558,17 @@ describe("questions at the end of the turn", () => {
     expect(sent).toEqual([{ message: expect.objectContaining({ customType: ANSWER_TYPE, content: expect.stringMatching(/^Your question \("Go\?"\) was not shown: the user wrote before it opened/) }), options: { triggerTurn: false } }]);
   });
 
+  it("keeps a question through another bb thread's message and bb's notices, which are not the user writing", async () => {
+    const sent: any[] = [];
+    const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), warn: () => {} });
+    const fire = hooks(questions);
+    questions.register({ tool: "confirm", title: "Go?", form: "confirm", present: async () => ({ text: "x", details: {}, wake: true }) });
+    expect(await fire("input", { source: "rpc", text: "[bb message from thread:thr_abc] done: tests pass" })).toEqual({ action: "continue" });
+    expect(await fire("input", { source: "rpc", text: "\n  [bb system] Child thread thr_abc completed." })).toEqual({ action: "continue" });
+    expect(questions.waiting).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
   it("tells the model when the question could not be shown at all", async () => {
     const sent: any[] = [];
     const questions = new PendingQuestions({ send: (message, options) => sent.push({ message, options }), warn: () => {} });

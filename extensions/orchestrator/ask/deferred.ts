@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { bbForms, type FormSpec } from "../bb-forms.js";
+import { bbForms, relayedByBb, type FormSpec } from "../bb-forms.js";
 import { detectHost, fitLine } from "../host.js";
 import { getLogger } from "../log.js";
 
@@ -358,8 +358,9 @@ export function registerQuestionHooks(pi: ExtensionAPI, questions: PendingQuesti
   pi.on("agent_settled", async (_event, ctx) => questions.settled(ctx));
   pi.on("message_start", async (event: any) => questions.messageStarted(event?.message));
   pi.on("input", async (event: any, ctx: any) => {
-    // pi-pi's own continuations are not the user moving on.
-    if (event?.source !== "extension") questions.userWrote(typeof ctx?.isIdle === "function" ? !ctx.isIdle() : event?.streamingBehavior !== undefined);
+    // pi-pi's own continuations are not the user moving on, nor are other bb threads' messages and bb's notices:
+    // they run as any input does, and an answer given meanwhile is steered into that run.
+    if (event?.source !== "extension" && !relayedByBb(event?.text)) questions.userWrote(typeof ctx?.isIdle === "function" ? !ctx.isIdle() : event?.streamingBehavior !== undefined);
     return { action: "continue" as const };
   });
   pi.on("session_start", async () => questions.reset());

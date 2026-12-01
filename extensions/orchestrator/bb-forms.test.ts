@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FormSpec as PluginFormSpec, FormValue as PluginFormValue } from "../../bb/forms.js";
 import { BbForms, resetBbForms, type FormSpec, type FormValue } from "./bb-forms.js";
 import { EXPLAINED, questionTools } from "./test-helpers.js";
-import { ANSWER_START_MS } from "./ask/deferred.js";
+import { ANSWER_START_MS, registerQuestionHooks } from "./ask/deferred.js";
 
 // The plugin keeps its own copy of the form types; these fail to compile when the two drift apart.
 const specForPlugin = (spec: FormSpec): PluginFormSpec => spec;
@@ -259,6 +259,17 @@ describe("bb forms", () => {
     expect(calls.at(-1)?.method).toBe("form_cancel");
     // Nothing open any more: a later message is the agent's.
     expect(forms.takeTyped("hello")).toBe(false);
+  });
+
+  it("does not take another bb thread's message or bb's notice as the user's reply", async () => {
+    let taken: boolean[] = [];
+    const { forms } = plugin((_call, polls) => {
+      if (polls === 1) taken = [forms.takeTyped("[bb message from thread:thr_child] go with A"), forms.takeTyped("  [bb system] Child thread completed."), forms.takeTyped("go with B")];
+      return { state: "pending" };
+    });
+    const outcome = await forms.ask(ask, { title: "Pick", onTyped: (text) => ({ kind: "ask", answers: [{ kind: "freeform", text }] }) });
+    expect(taken).toEqual([false, false, true]);
+    expect(outcome).toEqual({ outcome: "submitted", value: { kind: "ask", answers: [{ kind: "freeform", text: "go with B" }] } });
   });
 });
 
@@ -541,6 +552,31 @@ describe("ask_user and confirm under bb", () => {
     await vi.waitFor(() => expect(calls.some((call) => call.method === "form_cancel")).toBe(true));
     await vi.waitFor(() => expect(asking.questions.open).toBe(false));
     expect(asking.sent).toEqual([]);
+  });
+
+  it("after the run, keeps the form up through another bb thread's message, and steers the answer into the run it started", async () => {
+    let answered = false;
+    const { fetch, calls } = plugin(() => (answered ? { state: "submitted", value: { kind: "confirm", decision: "yes" } } : { state: "pending" }), { kinds: ["ask", "confirm"] });
+    const forms = new BbForms({ serverUrl: "http://bb.test", threadId: "thr_1", fetch: fetch as any, sleep: () => new Promise((resolve) => setTimeout(resolve, 1)) });
+    const { ctx, asking } = tools(forms);
+    const handlers = new Map<string, (event: any, ctx?: any) => any>();
+    registerQuestionHooks({ on: (event: string, handler: any) => handlers.set(event, handler) } as any, asking.questions);
+    await asking.registered.get("confirm").execute("id", { question: "Go?" }, undefined, undefined, ctx);
+    await asking.questions.turnEnded(ctx, EXPLAINED);
+    asking.questions.settled({ ...ctx, isIdle: () => true });
+    await vi.waitFor(() => expect(calls.some((call) => call.method === "form_poll")).toBe(true));
+    for (const text of ["[bb message from thread:thr_child] report: done", " [bb system] Child thread thr_child completed."]) {
+      expect(forms.takeTyped(text)).toBe(false);
+      expect(await handlers.get("input")!({ source: "rpc", text }, { isIdle: () => true })).toEqual({ action: "continue" });
+    }
+    // The message starts a run of its own while the form is up.
+    await handlers.get("agent_start")!({}, {});
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(asking.questions.open).toBe(true);
+    expect(calls.some((call) => call.method === "form_cancel")).toBe(false);
+    answered = true;
+    await vi.waitFor(() => expect(asking.sent).toHaveLength(1));
+    expect(asking.sent[0]).toEqual({ message: expect.objectContaining({ content: expect.stringMatching(/^User confirmed: yes/) }), options: { deliverAs: "steer", triggerTurn: true } });
   });
 
   function gated(kinds: string[]) {

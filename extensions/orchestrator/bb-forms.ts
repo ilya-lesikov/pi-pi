@@ -71,6 +71,15 @@ const UNAVAILABLE_FOR_MS = 60_000;
 const MAX_FORM_BYTES = 60_000;
 /** bb's reasons for taking a card down that are not the user's decision: show it again. */
 const REOPEN_REASONS = new Set(["plugin-disposed", "server-restarted", "request-aborted", "lease-expired"]);
+// bb hands pi another thread's message and its own notices as ordinary input; only the text tells them from the user's.
+const RELAYED_PREFIXES = ["[bb message from thread:", "[bb system]"];
+
+/** Input bb relayed from another thread or wrote itself: not the user writing. */
+export function relayedByBb(text: unknown): boolean {
+  if (typeof text !== "string") return false;
+  const start = text.trimStart();
+  return RELAYED_PREFIXES.some((prefix) => start.startsWith(prefix));
+}
 
 export interface BbFormsEnv {
   serverUrl: string;
@@ -239,7 +248,7 @@ export class BbForms {
   /** Hands a message the user typed to the newest open form that takes one; true when one did. */
   takeTyped(text: string): boolean {
     const newest = [...this.open.values()].at(-1);
-    if (!newest || !text.trim()) return false;
+    if (!newest || !text.trim() || relayedByBb(text)) return false;
     newest(text.trim());
     return true;
   }
