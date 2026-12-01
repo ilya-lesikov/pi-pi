@@ -76,6 +76,19 @@ describe("skills", () => {
     expect(text("pp-investigate")).toContain("Read the source, not your memory of it");
   });
 
+  it("asks for proper fixes over minimal ones, a fan-out decided up front, and one diagnostic script", () => {
+    const set = skills();
+    const text = (name: string) => loadSkill(set, name).document;
+    expect(text("pp-code-rules")).toContain("Solve the problem properly rather than minimally");
+    expect(text("pp-code-rules")).not.toContain("Make the smallest change");
+    expect(text("pp-bug-work")).toContain("Remove the cause where it lives, not the symptom where it surfaced");
+    expect(text("pp-bug-work")).not.toContain("Make the smallest change");
+    expect(text("pp-feature-work")).toContain("not the one with the smallest diff");
+    expect(text("pp-review")).toContain("Decide the fan-out before starting the first reviewer");
+    expect(text("pp-ops-work")).toContain("one self-contained, read-only script");
+    expect(set.catalog.find((skill) => skill.name === "pp-investigate")?.description).toContain("how do I configure X");
+  });
+
   // A skill that names another must name one that exists, under its new name:
   // a stale reference sends the agent after a skill it cannot load.
   it("names only skills that exist, in pi-pi's skills and prompts", () => {

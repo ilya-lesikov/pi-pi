@@ -43,7 +43,8 @@ This applies whenever a dependency, the language runtime, the operating system o
 
 - Write the regression test first, from the reproduction, and watch it fail for the reason you diagnosed. If it passes before the fix, it does not test the bug.
 - When no automated test is feasible (a race you can only provoke under load, a production-only configuration, a machine), keep the reproduction script or command as the evidence, and say in the report why there is no test.
-- Make the smallest change that removes the cause. Check the other callers of what you changed, and search for the same pattern elsewhere: a bug that happened once in this codebase often happened twice.
+- Remove the cause where it lives, not the symptom where it surfaced. When the bug comes from a shape that is wrong (a special case the general path should cover, logic in the wrong layer, state two places disagree about), fix that shape rather than adding a guard around it, even if the diff grows. Check the other callers of what you changed, and search for the same pattern elsewhere: a bug that happened once in this codebase often happened twice.
+- A proper fix that turns into a design of its own (a new mechanism, a fork diverging from upstream, a change to behaviour others rely on) is proposed before it is built, with the narrow fix as the alternative.
 - Run the reproduction again, then the suite.
 
 ## Slow, hungry or leaking

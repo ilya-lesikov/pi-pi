@@ -37,6 +37,8 @@ Reviewers start empty, cannot `load_skill`, and run nothing beyond read-only ins
 
 ## Choose the fan-out
 
+Decide the fan-out before starting the first reviewer, by checking the change against the flags below one by one, and start everything it calls for at once. Starting one reviewer "for now" and adding more later is how a change touching secrets or a stored format ends up with one vendor's review.
+
 - **One reviewer, whole change** — ordinary work in a single subsystem. Pick an eligible reviewer from another vendor where the roster has one; a sibling model shares your blind spots. When none is eligible, use the strongest one and say the review is not independent.
 - **Every eligible reviewer, whole change** — any of these present: authentication or authorisation, credentials or secrets, a schema change or data migration, a public API or wire contract, concurrency, deletion, anything touching money or user data. Also when the change cannot be exercised by tests at all, or alters behaviour on a path other code shares.
 - **Partitioned by domain** — the change is large *and* mixed, so one reviewer would spread thin across unrelated surfaces. Each domain gets its own reviewer; a domain carrying any flag above gets every eligible reviewer on that domain.

@@ -1,6 +1,6 @@
 ---
 name: pp-investigate
-description: Load BEFORE answering how something works, why it behaves a certain way, or how two things compare, when the answer depends on real code, docs or systems rather than general knowledge — "how does X work", "explain this repo", "what is this for", "analyze", "compare A and B", "make a table", "does X support Y", "read this thread and tell me", "как работает", "разберись", "сравни". Covers reading the actual source over recalling it, cited answers, fair comparisons, and leaving things unchanged. Not for a request to change code.
+description: Load BEFORE answering how something works, why it behaves a certain way, or how two things compare, when the answer depends on real code, docs or systems rather than general knowledge — "how does X work", "explain this repo", "what is this for", "analyze", "compare A and B", "make a table", "does X support Y", "how do I configure X", "is this field required", "what does this option do", "read this thread and tell me", "как работает", "разберись", "сравни". Covers reading the actual source over recalling it, cited answers, fair comparisons, and leaving things unchanged. Not for a request to change code.
 ---
 
 An answer from memory and an answer from the source read the same, and only one of them is right about this version. The difference shows up as a confident claim about a function that was renamed last year, a default that changed, or a feature the other tool added since. Read the thing, and cite where you read it.

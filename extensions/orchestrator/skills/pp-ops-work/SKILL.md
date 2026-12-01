@@ -16,6 +16,7 @@ A codebase has git, so a wrong edit costs a revert. A machine has no undo: a wro
 
 - Read before changing: status, logs, configuration, recent events (`systemctl status`, `journalctl -u <unit> --since -1h`, `kubectl get events -n <ns> --sort-by=.lastTimestamp`, `kubectl describe`, `dmesg`). Most ops questions are answered here, without changing anything.
 - For a hardware or OS question on the user's own machine (it will not charge, it overheats, the disk is full), collect the facts the system already reports before suggesting a fix: the battery and power-supply state from `upower` or `/sys/class/power_supply`, the kernel log, `sensors`.
+- When the user runs the commands for you (no access of your own, a remote console, a machine you cannot reach), hand them one self-contained, read-only script rather than a sequence of manual steps: it collects everything you need in one go, writes it to one file, says how long it runs and what to send back, and redacts secrets. Separate commands are the fallback for a step that has to be interactive.
 - When the user asks for a diagnosis, the diagnosis is the deliverable. Do not change anything to "see if it helps" without saying so first.
 
 ## Make every change recoverable before you make it

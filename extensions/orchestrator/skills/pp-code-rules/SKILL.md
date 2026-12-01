@@ -13,8 +13,9 @@ These rules apply to whoever is editing the code, whether that is the main agent
 
 ## Scope
 
-- Make the smallest change that delivers what was asked. Do not refactor adjacent code, rename things in passing, or reformat lines you did not otherwise change.
-- Note an improvement you spotted in your report. Do not make it.
+- Solve the problem properly rather than minimally. Put the fix where the behaviour belongs, and change the shape that caused the problem when it is wrong: generalise a mechanism instead of adding a special case beside it, move logic to the layer that owns it, replace a workaround with the real fix. The design should be one the next change can build on. A bigger diff is not a cost in itself.
+- Stay on the problem. Do not refactor code the problem does not run through, rename things in passing, or reformat lines you did not otherwise change. An improvement elsewhere goes in your report, not in the diff.
+- When the proper fix is substantially bigger than the task implies, or changes behaviour or an interface others rely on, stop and say so with the narrow fix as the alternative, rather than choosing either silently.
 
 ## Comments
 
