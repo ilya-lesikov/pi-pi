@@ -54,6 +54,15 @@ describe("delegationBlock", () => {
     for (const tool of ["agent_wait", "agent_send", "agent_status", "agent_stop"]) expect(block).toContain(tool);
   });
 
+  // A coordinator recorded follow-ups in its checklist and idled with nothing
+  // running, treating the note as if the work had started.
+  it("tells the caller to start unblocked independent work instead of queueing it", () => {
+    const block = delegationBlock(OPUS, pools);
+    expect(block).toMatch(/On every worker update and before ending any turn/);
+    expect(block).toMatch(/Writing a follow-up into the checklist is not starting it/);
+    expect(block).toMatch(/Never end a turn\s+idle while such work exists/);
+  });
+
   // An override can put a non-Anthropic model in every Claude slot; a rule
   // about "the other family" would then send the caller to itself.
   it("softens the independence rule when no member is confirmed to be another vendor", () => {

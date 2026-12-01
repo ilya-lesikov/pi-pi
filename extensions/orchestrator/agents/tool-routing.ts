@@ -306,6 +306,12 @@ export function delegationBlock(
     "  (wrap up), \"kill\" (now, even if stuck), \"tool\" (cancel only the call it is stuck in).",
     "  Workers have no turn or time limit: you decide when one is stuck or done. A worker reported",
     "  silent is stuck more often than slow: inspect it, then stop it.",
+    "",
+    "On every worker update and before ending any turn, check your checklist and known follow-ups",
+    "for work that is unblocked and independent of what is running, and start it now instead of",
+    "queueing it behind the current item: spawn a worker, or do it yourself where the do-NOT-delegate",
+    "rule above applies. Writing a follow-up into the checklist is not starting it. Never end a turn",
+    "idle while such work exists.",
     ...(codeRulesSkill ? [`Pass skills: ["${codeRulesSkill}"] on every spawn that writes code.`] : []),
     "</delegation>",
   ].join("\n");
