@@ -53,6 +53,7 @@ describe("skills", () => {
     expect(bundled.map((skill) => skill.name)).toEqual([
       "pp-bug-work",
       "pp-code-rules",
+      "pp-docs-work",
       "pp-feature-work",
       "pp-git-work",
       "pp-investigate",
@@ -74,6 +75,7 @@ describe("skills", () => {
     expect(text("pp-bug-work")).toContain("A \"cold\" run that rebuilt nothing is a workload mismatch, not a speedup");
     expect(text("pp-ops-work")).toContain("Ask before anything destructive");
     expect(text("pp-investigate")).toContain("Read the source, not your memory of it");
+    expect(text("pp-docs-work")).toContain("Document what is, not how it got here");
   });
 
   it("asks for proper fixes over minimal ones, a fan-out decided up front, and one diagnostic script", () => {
@@ -340,11 +342,11 @@ describe("skills", () => {
     symlinkSync(bundledSkillsDir(), join(projectSkills(), "all"));
     const set = skills();
     expect(set.byName.get("pp-review")?.layer).toBe("bundled");
-    expect(catalogNames(set).filter((name) => name.startsWith("pp-"))).toHaveLength(8);
+    expect(catalogNames(set).filter((name) => name.startsWith("pp-"))).toHaveLength(9);
     // Nor a whole global folder that is pi-pi's, and it is not reported as impostors.
     process.env.PI_SKILLS_DIR = bundledSkillsDir();
     const whole = skills();
-    expect(catalogNames(whole).filter((name) => name.startsWith("pp-"))).toHaveLength(8);
+    expect(catalogNames(whole).filter((name) => name.startsWith("pp-"))).toHaveLength(9);
     expect(whole.issues.filter((issue) => issue.kind === "reserved-name")).toEqual([]);
   });
 

@@ -346,7 +346,7 @@ describe("skills section", () => {
     skill("broken");
     writeGlobal({ skills: { entries: { "my-git": { replaces: "pp-git-work" }, broken: { extends: "my-git" } } } });
     const { text } = await report();
-    expect(text).toMatch(/✓ 11 skills found, 10 in the agent's catalog/);
+    expect(text).toMatch(/✓ 12 skills found, 11 in the agent's catalog/);
     expect(text).toContain("my-git [global] · replaces pp-git-work");
     expect(text).toContain('⚠ broken (global setting): "my-git" is not one of pi-pi\'s skills; the setting is ignored.');
     expect(text).toContain('⚠ Your skill "review" (global) no longer replaces pi-pi\'s, which is now "pp-review"');

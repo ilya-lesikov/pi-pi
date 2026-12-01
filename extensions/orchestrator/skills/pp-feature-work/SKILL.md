@@ -26,7 +26,7 @@ When unsure, round up. Doing too much research costs minutes. A design that has 
 
 - Find the existing feature closest in **behaviour**, not in filename. For a new subcommand, the analogue is the subcommand that most resembles it, along with how it is registered, parsed, validated, tested and documented.
 - Trace the analogue end to end with `lsp` and `cbm_trace`: the entry point, the data shape, error handling, config keys, tests and docs. Mirror its spelling, casing, error shape and test layout. One neighbouring file is not enough.
-- List every place the new feature must be wired in: registration, config schema, help text, docs, changelog, completion, migrations. A feature missing one of these is a defect the tests rarely catch.
+- List every place the new feature must be wired in: registration, config schema, help text, docs, changelog, completion, migrations. A feature missing one of these is a defect the tests rarely catch. Load `pp-docs-work` before writing the docs part.
 - Small: do this yourself. Medium or larger: spawn 2–3 `explore` agents in parallel with orthogonal prompts (the analogue, the extension points, the tests and docs conventions), then read the files they name yourself. Do not design from their summaries.
 
 ## Find how the real world solved it

@@ -37,7 +37,7 @@ describe("skill overlap check", () => {
   it("keeps only pairs of ids it gave, one of pi-pi's and one of the user's", async () => {
     skill("deep-review", "Review deeply");
     skill("notes", "Keep notes");
-    const { ctx } = ctxAnswering('Sure! {"overlaps":[{"a":"A6","b":"B0","reason":"Both  review\\na diff."},{"a":"B0","b":"A6"},{"a":"A42","b":"B1"},{"a":"A6","b":"B0"}]}');
+    const { ctx } = ctxAnswering('Sure! {"overlaps":[{"a":"A7","b":"B0","reason":"Both  review\\na diff."},{"a":"B0","b":"A6"},{"a":"A42","b":"B1"},{"a":"A7","b":"B0"}]}');
     const result = await checkSkillOverlaps(ctx, set());
     expect(result).toEqual({ status: "checked", overlaps: [{ bundled: "pp-review", user: "deep-review", reason: "Both review a diff." }], unchecked: [] });
   });
@@ -82,7 +82,7 @@ describe("skill overlap check", () => {
   it("keeps showing the pairs still unsettled after one of them is settled", async () => {
     skill("deep-review", "Review deeply");
     skill("my-bugs", "Fix bugs my way");
-    const { ctx } = ctxAnswering('{"overlaps":[{"a":"A6","b":"B0"},{"a":"A0","b":"B1"}]}');
+    const { ctx } = ctxAnswering('{"overlaps":[{"a":"A7","b":"B0"},{"a":"A0","b":"B1"}]}');
     await checkSkillOverlaps(ctx, set());
     const after = cachedOverlaps(ctx, set({ "deep-review": { extends: "pp-review" } }));
     expect(after).toMatchObject({ status: "checked", overlaps: [{ bundled: "pp-bug-work", user: "my-bugs" }] });
@@ -99,10 +99,10 @@ describe("skill overlap check", () => {
   it("compares the user's skills with a replacement standing in for pi-pi's", async () => {
     skill("my-review", "My review flow");
     skill("other-review", "Another review flow");
-    const { ctx, complete } = ctxAnswering('{"overlaps":[{"a":"A6","b":"B0"}]}');
+    const { ctx, complete } = ctxAnswering('{"overlaps":[{"a":"A7","b":"B0"}]}');
     const result = await checkSkillOverlaps(ctx, set({ "my-review": { replaces: "pp-review" } }));
     const text: string = (complete.mock.calls[0]! as any[])[1].messages[0].content[0].text;
-    expect(text).toContain('A6: "pp-review" — "My review flow"');
+    expect(text).toContain('A7: "pp-review" — "My review flow"');
     expect(text).not.toContain('"my-review"');
     expect(result).toMatchObject({ overlaps: [{ bundled: "pp-review", user: "other-review" }] });
   });
