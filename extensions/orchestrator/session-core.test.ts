@@ -207,6 +207,18 @@ describe("session-first core", () => {
     expect(prompt).toContain("including as the freeform answer to your own ask_user");
     expect(prompt).toContain("is not a vote on your options");
     expect(prompt).toContain("never put the answer in the next question field");
+    // A coordinator woken by worker updates and other threads re-asked the
+    // same open decisions on every turn, up to eight times.
+    expect(prompt).toContain("do not ask it again on each turn");
+    expect(prompt).toContain('one short "Open decisions" line');
+    // A port grew into custom fork logic that passed review before the user
+    // ever saw the design; the user then dropped it.
+    expect(prompt).toContain("a second change of design is such a discovery");
+    expect(prompt).toContain("Passing tests and a clean review do not turn an unapproved design into an approved one");
+    // An article was planned by four rounds of questions and rewritten after
+    // the user said they would write it themselves.
+    expect(prompt).toContain("drafted rather than designed by questionnaire");
+    expect(prompt).toContain("supply outlines, facts and checks, not rewritten prose");
     // Phase 3 must not need the user again.
     expect(prompt).toContain("without further check-ins");
     // The old blanket instruction contradicted the gate and must be gone.

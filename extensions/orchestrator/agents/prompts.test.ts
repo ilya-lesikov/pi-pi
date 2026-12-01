@@ -163,11 +163,21 @@ describe("pre-1.0 principles", () => {
       "Show fresh tool output",
       "Match existing patterns",
       "Reading one neighboring file is not enough",
-      "Be concise and dense",
+      "Be concise and plain",
       "Think critically",
     ]) {
       expect(principlesBlock()).toContain(phrase);
     }
+  });
+
+  it("asks for plain words over density, and proper fixes over workarounds", () => {
+    const block = principlesBlock();
+    expect(block).not.toContain("concise and dense");
+    expect(block).toContain("Short is not dense");
+    expect(block).toContain("every term or label defined where it first appears");
+    expect(block).toContain("Fix things properly");
+    expect(block).toContain("over a workaround, a special case, or a patch at the symptom that keeps the diff small");
+    expect(block).toContain("propose it first with the narrow fix as the alternative");
   });
 
   it("the shared block is embedded in every worker prompt", () => {
