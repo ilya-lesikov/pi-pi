@@ -502,6 +502,7 @@ describe("a twin", () => {
     ],
     model: "p/m",
     thinking: "xhigh",
+    sessionId: "main-session",
   };
 
   it("starts from the main agent's messages, system prompt and tools, and runs only its own", async () => {
@@ -517,6 +518,7 @@ describe("a twin", () => {
     const handlers = new Map<string, any>();
     twin.factory({ on: (name: string, handler: any) => handlers.set(name, handler) });
     expect(handlers.get("before_agent_start")()).toEqual({ systemPrompt: "MAIN SYSTEM PROMPT" });
+    expect(handlers.get("before_provider_request")({ payload: { prompt_cache_key: "twin" } })).toEqual({ prompt_cache_key: "main-session" });
 
     const tools = sdk.sessions[0].agent.state.tools;
     expect(tools.map((tool: any) => [tool.name, tool.description, tool.parameters])).toEqual(fork.tools.map((tool) => [tool.name, tool.description, tool.parameters]));

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { forkRefusal, frozenPrefix, shapeTwinTools, twinInstruction, twinSeed, TWIN_MARKER, type ForkSnapshot } from "./twin.js";
+import { forkRefusal, frozenPrefix, shapeTwinTools, twinInstruction, twinSeed, withMainCacheKey, TWIN_MARKER, type ForkSnapshot } from "./twin.js";
 
 const snapshot = (over: Partial<ForkSnapshot> = {}): ForkSnapshot => ({
   systemPrompt: "system",
@@ -78,5 +78,19 @@ describe("shapeTwinTools with strict sampling", () => {
   it("keeps the main agent's sampling setting on every tool", () => {
     const shapes = [{ name: "Agent", description: "a", parameters: {}, constrainedSampling: { strict: true } }];
     expect(shapeTwinTools([], shapes)[0].constrainedSampling).toEqual({ strict: true });
+  });
+});
+
+describe("withMainCacheKey", () => {
+  it("sends the main session's prompt cache key on a request that carries one, and touches nothing else", () => {
+    const payload = { model: "gpt", prompt_cache_key: "twin-session", input: [1] };
+    expect(withMainCacheKey(payload, "main-session")).toEqual({ model: "gpt", prompt_cache_key: "main-session", input: [1] });
+    expect(payload.prompt_cache_key).toBe("twin-session");
+    expect((withMainCacheKey(payload, "x".repeat(80)) as any).prompt_cache_key).toHaveLength(64);
+  });
+
+  it("leaves a request without a cache key alone: Anthropic caches by content, and caching may be off", () => {
+    expect(withMainCacheKey({ model: "claude", system: [] }, "main-session")).toBeUndefined();
+    expect(withMainCacheKey({ prompt_cache_key: "twin" }, undefined)).toBeUndefined();
   });
 });

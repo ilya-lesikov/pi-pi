@@ -1084,6 +1084,7 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
       messages: orchestrator.lastContextMessages,
       tools: requestTools(pi),
       model: model ? `${model.provider}/${model.id}` : "",
+      sessionId: typeof ctx?.sessionManager?.getSessionId === "function" ? ctx.sessionManager.getSessionId() : undefined,
       thinking: typeof pi.getThinkingLevel === "function" ? pi.getThinkingLevel() : "off",
       tokens: orchestrator.promptGuard?.lastTokens ?? (typeof usage?.tokens === "number" ? usage.tokens : undefined),
       window: usage?.contextWindow ?? model?.contextWindow,

@@ -330,7 +330,7 @@ describe("session-first core", () => {
         getSystemPrompt: () => "MAIN",
         getContextUsage: () => ({ contextWindow: 1_000_000, tokens: 1_234 }),
         ui: { notify: vi.fn() },
-        sessionManager: {},
+        sessionManager: { getSessionId: () => "main-session" },
       };
       return { pi, orchestrator, ctx };
     };
@@ -351,7 +351,7 @@ describe("session-first core", () => {
       const sent = await sendRequest(pi, [{ role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 }], ctx, (messages) => {
         messages.splice(0, 1, { role: "user", content: [{ type: "text", text: "sanitized" }], timestamp: 1 });
       });
-      expect(orchestrator.lastRequest).toMatchObject({ systemPrompt: "MAIN", model: "anthropic/claude-opus-4-8", thinking: "xhigh", window: 1_000_000 });
+      expect(orchestrator.lastRequest).toMatchObject({ systemPrompt: "MAIN", model: "anthropic/claude-opus-4-8", thinking: "xhigh", window: 1_000_000, sessionId: "main-session" });
       expect(orchestrator.lastRequest!.messages).toEqual(sent);
       expect(JSON.stringify(orchestrator.lastRequest!.messages)).toContain("sanitized");
       expect(orchestrator.lastRequest!.tools.map((tool) => tool.name)).toEqual(["Agent", "read"]);

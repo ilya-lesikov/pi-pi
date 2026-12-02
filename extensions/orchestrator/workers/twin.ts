@@ -33,6 +33,8 @@ export interface ForkSnapshot {
   /** provider/id */
   model: string;
   thinking: string;
+  /** The main session's id, which OpenAI's APIs send as the prompt cache key. */
+  sessionId?: string;
   /** The prompt's estimated size, when known. */
   tokens?: number;
   window?: number;
@@ -84,6 +86,18 @@ export function shapeTwinTools(own: any[], shapes: ToolShape[]): any[] {
       },
     };
   });
+}
+
+/**
+ * A twin's request with the main agent's prompt cache key, where the request
+ * carries one (OpenAI's APIs do): requests under one key reuse one cache, and
+ * the key is all a twin borrows. Its session id, its connection and the state
+ * that chains its own requests stay its own, so neither session can disturb
+ * the other's.
+ */
+export function withMainCacheKey(payload: unknown, sessionId: string | undefined): unknown {
+  if (!sessionId || !payload || typeof payload !== "object" || typeof (payload as any).prompt_cache_key !== "string") return undefined;
+  return { ...(payload as object), prompt_cache_key: Array.from(sessionId).slice(0, 64).join("") };
 }
 
 /**

@@ -14,7 +14,7 @@ import {
 import { registerBashGuard } from "../bash-guard.js";
 import { setTwinTools } from "../promptcap/guard.js";
 import { SCHEDULER_PREFIX } from "./scheduler.js";
-import { shapeTwinTools, twinSeed } from "./twin.js";
+import { shapeTwinTools, twinSeed, withMainCacheKey } from "./twin.js";
 import type { WorkerFinding, WorkerResult, WorkerSession, WorkerSessionHooks, WorkerSpawnSpec } from "./types.js";
 
 export interface ChildSessionEnv {
@@ -70,6 +70,7 @@ export function createChildSessionFactory(env: ChildSessionEnv) {
             factory: (pi: ExtensionAPI) => {
               setTwinTools(pi, fork.tools);
               pi.on("before_agent_start", () => ({ systemPrompt: fork.systemPrompt }));
+              pi.on("before_provider_request", (event: any) => withMainCacheKey(event?.payload, fork.sessionId) as any);
             },
           }]
           : []),
