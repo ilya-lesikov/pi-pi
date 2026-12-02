@@ -116,6 +116,15 @@ describe("delegationBlock", () => {
     expect(block).toMatch(/outside this repo \(docs, APIs, the web, standards\)/);
   });
 
+  it("names the worker rule skills to pass by slice, only those a subagent can be given", () => {
+    const all = delegationBlock(OPUS, pools, { codeRules: "pp-code-rules", bugFix: "pp-bug-fix-rules", feature: "pp-feature-rules" });
+    expect(all).toContain("pp-bug-fix-rules to a worker handed a fix, pp-feature-rules to one handed a feature.");
+    const some = delegationBlock(OPUS, pools, { codeRules: "pp-code-rules", feature: "pp-feature-rules" });
+    expect(some).not.toContain("pp-bug-fix-rules");
+    expect(some).toContain("a slice needs: pp-feature-rules to one handed a feature.");
+    expect(delegationBlock(OPUS, pools, { codeRules: "pp-code-rules" })).toContain("a slice needs.");
+  });
+
   it("tells the caller that subagents start with empty context and what a brief carries", () => {
     const block = delegationBlock(OPUS, pools);
     expect(block).toContain("EMPTY context");

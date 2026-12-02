@@ -399,7 +399,7 @@ describe("/pp › Settings › other screens", () => {
     });
 
     it("asks the session's model about overlaps, and links the pair it found", async () => {
-      const complete = vi.fn(async () => ({ content: [{ type: "text", text: '{"overlaps":[{"a":"A7","b":"B0","reason":"Both review a diff."},{"a":"A99","b":"B0"}]}' }] }));
+      const complete = vi.fn(async () => ({ content: [{ type: "text", text: '{"overlaps":[{"a":"A9","b":"B0","reason":"Both review a diff."},{"a":"A99","b":"B0"}]}' }] }));
       ctx = { ...ctx, model: { provider: "p", id: "m" }, modelRegistry: { complete } };
       script(
         "Skills", "Check overlaps…", "deep-review ↔ pp-review", "Extend pp-review with deep-review", "Set globally",
@@ -414,7 +414,7 @@ describe("/pp › Settings › other screens", () => {
 
     it("opens a flagged skill's own screen, with its overlap to settle there, and confirms a reset", async () => {
       writeFileSync(GLOBAL_CONFIG_PATH, JSON.stringify({ skills: { entries: { "deep-review": { enabled: true } } } }));
-      const complete = vi.fn(async () => ({ content: [{ type: "text", text: '{"overlaps":[{"a":"A7","b":"B0","reason":"Both review a diff."}]}' }] }));
+      const complete = vi.fn(async () => ({ content: [{ type: "text", text: '{"overlaps":[{"a":"A9","b":"B0","reason":"Both review a diff."}]}' }] }));
       ctx = { ...ctx, model: { provider: "p", id: "m2" }, modelRegistry: { complete } };
       script(
         "Skills", "Check overlaps…", "Back",

@@ -258,7 +258,11 @@ export function renderGenericPrompt(orchestrator: Orchestrator, ctx: any, toolNa
       advisors: buildPoolRoster(orchestrator.config, "advisors"),
       reviewers: buildPoolRoster(orchestrator.config, "reviewers"),
       deepDebuggers: buildPoolRoster(orchestrator.config, "deepDebuggers"),
-    }, codeRulesSkill(skillSet)),
+    }, {
+      codeRules: shareableSkill(skillSet, "pp-code-rules"),
+      bugFix: shareableSkill(skillSet, "pp-bug-fix-rules"),
+      feature: shareableSkill(skillSet, "pp-feature-rules"),
+    }),
     // Explained once here rather than beside every notice: a long session folds
     // hundreds of calls, and repeating it would cost thousands of tokens out of
     // the recent tool history the folding exists to protect.
@@ -268,10 +272,10 @@ export function renderGenericPrompt(orchestrator: Orchestrator, ctx: any, toolNa
   ].filter(Boolean).join("\n\n");
 }
 
-// The name to tell the agent to pass for the code rules, while they can reach a
-// subagent: pi-pi's own, or the user's skill standing in for them.
-function codeRulesSkill(set: ReturnType<typeof currentSkillSet>): string | undefined {
-  const skill = set.byName.get("pp-code-rules");
+// The name to tell the agent to pass for one of pi-pi's worker skills, while it
+// can reach a subagent: pi-pi's own, or the user's skill standing in for it.
+function shareableSkill(set: ReturnType<typeof currentSkillSet>, name: string): string | undefined {
+  const skill = set.byName.get(name);
   return skill?.audience === "any" ? skill.name : undefined;
 }
 

@@ -51,9 +51,11 @@ describe("skills", () => {
     const set = skills();
     const bundled = set.catalog.filter((skill) => skill.layer === "bundled");
     expect(bundled.map((skill) => skill.name)).toEqual([
+      "pp-bug-fix-rules",
       "pp-bug-work",
       "pp-code-rules",
       "pp-docs-work",
+      "pp-feature-rules",
       "pp-feature-work",
       "pp-git-work",
       "pp-investigate",
@@ -63,7 +65,7 @@ describe("skills", () => {
     ]);
     // Only guidance a worker can follow is shareable: the rest tells its reader
     // to delegate, ask the user or commission reviews.
-    expect(bundled.filter((skill) => skill.audience === "any").map((skill) => skill.name)).toEqual(["pp-code-rules"]);
+    expect(bundled.filter((skill) => skill.audience === "any").map((skill) => skill.name)).toEqual(["pp-bug-fix-rules", "pp-code-rules", "pp-feature-rules"]);
     expect(bundled.every((skill) => skill.base.filePath.startsWith(bundledSkillsDir()))).toBe(true);
     const text = (name: string) => loadSkill(set, name).document;
     expect(text("pp-code-rules")).toContain("## After every edit");
@@ -76,6 +78,8 @@ describe("skills", () => {
     expect(text("pp-ops-work")).toContain("Ask before anything destructive");
     expect(text("pp-investigate")).toContain("Read the source, not your memory of it");
     expect(text("pp-docs-work")).toContain("Document what is, not how it got here");
+    expect(text("pp-bug-fix-rules")).toContain("Call it a bug only on evidence that it was not intended");
+    expect(text("pp-feature-rules")).toContain("stop and report the options with their size");
   });
 
   it("asks for proper fixes over minimal ones, a fan-out decided up front, and one diagnostic script", () => {
@@ -345,11 +349,11 @@ describe("skills", () => {
     symlinkSync(bundledSkillsDir(), join(projectSkills(), "all"));
     const set = skills();
     expect(set.byName.get("pp-review")?.layer).toBe("bundled");
-    expect(catalogNames(set).filter((name) => name.startsWith("pp-"))).toHaveLength(9);
+    expect(catalogNames(set).filter((name) => name.startsWith("pp-"))).toHaveLength(11);
     // Nor a whole global folder that is pi-pi's, and it is not reported as impostors.
     process.env.PI_SKILLS_DIR = bundledSkillsDir();
     const whole = skills();
-    expect(catalogNames(whole).filter((name) => name.startsWith("pp-"))).toHaveLength(9);
+    expect(catalogNames(whole).filter((name) => name.startsWith("pp-"))).toHaveLength(11);
     expect(whole.issues.filter((issue) => issue.kind === "reserved-name")).toEqual([]);
   });
 

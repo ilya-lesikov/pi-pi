@@ -231,8 +231,10 @@ function knownOtherVendor(driver: string, entry: RosterEntry): boolean {
 export function delegationBlock(
   driver: ModelDescription,
   pools: { advisors: RosterEntry[]; reviewers: RosterEntry[]; deepDebuggers: RosterEntry[] },
-  codeRulesSkill?: string,
+  workerSkills: { codeRules?: string; bugFix?: string; feature?: string } = {},
 ): string {
+  const { codeRules: codeRulesSkill, bugFix, feature } = workerSkills;
+  const byKind = [bugFix && `${bugFix} to a worker handed a fix`, feature && `${feature} to one handed a feature`].filter(Boolean).join(", ");
   const crossVendor = [...pools.advisors, ...pools.reviewers, ...pools.deepDebuggers].some((entry) => knownOtherVendor(driver.vendor, entry));
   const picking = crossVendor
     ? [
@@ -329,7 +331,7 @@ export function delegationBlock(
     "queueing it behind the current item: spawn a worker, or do it yourself where the do-NOT-delegate",
     "rule above applies. Writing a follow-up into the checklist is not starting it. Never end a turn",
     "idle while such work exists.",
-    ...(codeRulesSkill ? [`Task workers get skills: ["${codeRulesSkill}"] on their own; pass any other shareable skill a slice needs.`] : []),
+    ...(codeRulesSkill ? [`Task workers get skills: ["${codeRulesSkill}"] on their own; pass any other shareable skill a slice needs${byKind ? `: ${byKind}` : ""}.`] : []),
     "</delegation>",
   ].join("\n");
 }
