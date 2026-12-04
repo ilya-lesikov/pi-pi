@@ -130,6 +130,7 @@ describe("createWorkers", () => {
     expect(prompt).toContain("Working directory: /repo");
     expect(prompt).toContain("You are explore.");
     expect(prompt).toContain("<worker_channel>");
+    expect(prompt).toMatch(/Calls that do not depend on each other go in the same step/);
     env.childExtension("child-pi" as any);
     expect(hooks.childExtension).toHaveBeenCalledWith("child-pi");
   });

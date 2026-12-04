@@ -56,6 +56,13 @@ describe("delegationBlock", () => {
 
   // A coordinator recorded follow-ups in its checklist and idled with nothing
   // running, treating the note as if the work had started.
+  it("keeps explore to locating, and sends analysis elsewhere", () => {
+    const block = delegationBlock(OPUS, pools);
+    expect(block).toMatch(/explore \u2192 locate[\s\S]*Locating only: analysis,\s+aggregation or a verdict goes to an advisor, or to a task worker/);
+    const explore = createExploreAgent(config).prompt;
+    expect(explore).toContain("You locate; you do not analyse.");
+  });
+
   it("tells the caller to start unblocked independent work instead of queueing it", () => {
     const block = delegationBlock(OPUS, pools);
     expect(block).toMatch(/On every worker update and before ending any turn/);

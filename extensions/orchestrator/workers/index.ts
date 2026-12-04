@@ -343,6 +343,10 @@ function systemPromptFor(spec: WorkerSpawnSpec, orchestrator: Orchestrator): str
     "- ask_parent only for a decision that changes the work and that you cannot settle under the safest reversible reading; it waits for the answer.",
     "- If you are told to stop, call submit_result with status \"partial\" and what you have, immediately.",
     "</worker_channel>",
+    "",
+    "<steps>",
+    "Every step is a full model round trip. Calls that do not depend on each other go in the same step: several reads, searches or independent commands at once, not one after another.",
+    "</steps>",
     ...(projectContext ? ["", `<project_context>\n${projectContext}\n</project_context>`] : []),
   ].join("\n");
 }
