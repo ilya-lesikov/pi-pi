@@ -233,8 +233,9 @@ export class Orchestrator {
     if (!signal || signal.aborted) return false;
     const tagged = invisible ? text : `${text}\n[continuation:${this.continuationGeneration}]`;
     // The entry is the claim the idle poller and redelivery check; taking it
-    // here means neither sends this text again.
-    this.pendingContinuations.delete(tagged);
+    // here, in either visibility, means neither sends this text again.
+    this.pendingContinuations.delete(text);
+    this.pendingContinuations.delete(`${text}\n[continuation:${this.continuationGeneration}]`);
     try {
       if (invisible) this.pi.sendMessage({ customType: "pp-continuation", content: text, display: false }, { deliverAs: "followUp", triggerTurn: true });
       else this.pi.sendUserMessage(tagged, { deliverAs: "followUp" });

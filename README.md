@@ -79,7 +79,7 @@ The main prompt contains a compact catalog. Full skill guidance is loaded throug
 
 pi-pi reads the same skill folders as pi, in this order of precedence when two skills share a name:
 
-1. the project: `.pi/skills`, then `.agents/skills` in the working directory and each parent up to the repository root (outside a repository, the working directory only). Only while pi trusts the project, as pi does; in bb and in print, JSON or RPC runs, which never ask, trust a project once from a terminal `pi` or with pi's `defaultProjectTrust`.
+1. the project: `.pi/skills`, then `.agents/skills` in the working directory and each parent up to the repository root (outside a repository, the working directory only). Only while pi trusts the project, as pi does; in bb and in print, JSON or RPC runs, which never ask, trust a project once from a terminal `pi` or with pi's `defaultProjectTrust`. A git worktree (bb's worktrees included) counts as trusted when its main checkout is, unless pi has a decision saved for the worktree or a folder above it.
 2. global: pi's agent folder `skills` (`~/.pi/agent/skills`), `~/.agents/skills`, and the older `~/.pi/skills`. `PI_SKILLS_DIR` replaces all three.
 3. pi-pi's own skills.
 

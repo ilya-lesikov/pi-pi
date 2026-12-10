@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
-import { adjudicateCheckIn, adjudicateContinuation, buildAdjudicationContext, parseAdjudication, parseCheckInAdjudication } from "./continuation-adjudicator.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { adjudicateCheckIn, adjudicateContinuation, buildAdjudicationContext, parseAdjudication, parseCheckInAdjudication, runningChildThreads } from "./continuation-adjudicator.js";
 
 const completeSimpleMock = vi.fn();
 vi.mock("@earendil-works/pi-ai/compat", () => ({
@@ -49,6 +52,18 @@ describe("continuation adjudication", () => {
     // An answer the user asked for is a stop even with work left over: they
     // have to react to it before the agent carries on.
     expect(question.content[0].text).toContain("asked you something and this turn answered it");
+    // A parent that only waits for its child threads is done until they report.
+    expect(question.content[0].text).toContain("child thread's report");
+  });
+
+  it("names the child threads still running when asking", async () => {
+    const pi = makePi();
+    const complete = vi.fn(async (_model: any, _context: any) => ({ content: [{ type: "text", text: "NO" }] }));
+    const ctx = { model: { provider: "p", id: "m" }, modelRegistry: { complete }, getSystemPrompt: () => "SYSTEM" };
+    await adjudicateContinuation(pi, ctx, [], null, ["thr_a (card 1)", "thr_b"]);
+    expect(complete.mock.calls[0][1].messages.at(-1).content[0].text).toMatch(/still running.*thr_a \(card 1\); thr_b\.$/);
+    await adjudicateContinuation(pi, ctx, [], null);
+    expect(complete.mock.calls[1][1].messages.at(-1).content[0].text).not.toContain("still running");
   });
 
   // A question the agent chose to end on is overridden only on an unhedged
@@ -109,5 +124,29 @@ describe("continuation adjudication", () => {
     const unauthorized = { model: { provider: "p", id: "m" }, modelRegistry: { getApiKeyAndHeaders: vi.fn(async () => ({ ok: false, error: "no key" })) } };
     await expect(adjudicateContinuation(pi, unauthorized, [], null)).resolves.toBe(false);
     expect(completeSimpleMock).toHaveBeenCalledTimes(1);
+  });
+
+  describe("runningChildThreads", () => {
+    let dir: string;
+    const fakeBb = (script: string) => {
+      dir = mkdtempSync(join(tmpdir(), "pp-bb-cli-"));
+      const cli = join(dir, "bb");
+      writeFileSync(cli, `#!/bin/sh\n${script}\n`);
+      chmodSync(cli, 0o755);
+      return cli;
+    };
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    it("lists the running children of this thread, and nothing outside bb", async () => {
+      const cli = fakeBb(`[ "$4" = thr_parent ] && [ "$5" = --include-hidden ] || exit 1; echo '[{"id":"thr_a","status":"active","title":"card 1","parentNotifications":"auto"},{"id":"thr_b","status":"idle","title":"done"},{"id":"thr_c","status":"starting","title":null},{"id":"thr_d","status":"pending","title":"queued"},{"id":"thr_e","status":"active","title":"quiet","parentNotifications":"stuck"},{"id":"thr_f","status":"active","title":"muted","parentNotifications":"off"}]'`);
+      await expect(runningChildThreads({ BB_THREAD_ID: "thr_parent", BB_CLI: cli })).resolves.toEqual(["thr_a (card 1)", "thr_c", "thr_d (queued)"]);
+      await expect(runningChildThreads({ BB_CLI: cli })).resolves.toEqual([]);
+    });
+
+    it("answers none when the CLI fails or prints something else", async () => {
+      await expect(runningChildThreads({ BB_THREAD_ID: "thr_parent", BB_CLI: fakeBb("exit 3") })).resolves.toEqual([]);
+      rmSync(dir, { recursive: true, force: true });
+      await expect(runningChildThreads({ BB_THREAD_ID: "thr_parent", BB_CLI: fakeBb(`echo '{"ok":false}'`) })).resolves.toEqual([]);
+    });
   });
 });

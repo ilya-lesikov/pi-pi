@@ -186,6 +186,89 @@ describe("pause-based rate-limit fallback", () => {
     expect(pi.sendUserMessage).toHaveBeenCalled();
   });
 
+  // bb reports a run that ends on an error as failed and tells a parent thread
+  // so, while pi-pi resumes the request a moment later in a new run.
+  it("outside the terminal, switches inside the failed run and continues it there", async () => {
+    setCatalog([SUB, COPILOT_OPUS]);
+    const pi = makePi();
+    const orchestrator = makeOrchestrator(pi);
+    orchestrator.routedMainSpec = SUB;
+    orchestrator.switchModel = vi.fn(async () => true);
+    orchestrator.lastCtx = { isIdle: () => false };
+    const ctx = { ...ctxOn(SUB), mode: "rpc", signal: new AbortController().signal, isIdle: () => false };
+    await expect(handleMainRateLimit(orchestrator, ctx, SUB)).resolves.toBe(true);
+    expect(ctx.abort).not.toHaveBeenCalled();
+    expect(orchestrator.switchModel).toHaveBeenCalledWith(ctx, COPILOT_OPUS, expect.any(String));
+    expect(orchestrator.pendingModelSwitches).toEqual([]);
+    expect(pi.sendUserMessage).not.toHaveBeenCalled();
+    expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+    expect(pi.sendMessage).toHaveBeenCalledWith({ customType: "pp-continuation", content: expect.stringContaining("Provider routing changed"), display: false }, { deliverAs: "followUp", triggerTurn: true });
+    expect(orchestrator.pendingContinuations.size).toBe(0);
+  });
+
+  it("outside the terminal, carries on in the failed run when a worker hit the limit first", async () => {
+    setCatalog([SUB, COPILOT_OPUS]);
+    const pi = makePi();
+    const orchestrator = makeOrchestrator(pi);
+    orchestrator.routedMainSpec = SUB;
+    orchestrator.switchModel = vi.fn(async () => true);
+    const ctx = { ...ctxOn(SUB), mode: "rpc", signal: new AbortController().signal, isIdle: () => false };
+    orchestrator.lastCtx = ctx;
+    await handleSubagentRateLimit(orchestrator, ctx, SUB);
+    expect(orchestrator.pendingModelSwitches).toHaveLength(1);
+    expect(orchestrator.switchModel).not.toHaveBeenCalled();
+
+    await expect(handleMainRateLimit(orchestrator, ctx, SUB)).resolves.toBe(true);
+    expect(ctx.abort).not.toHaveBeenCalled();
+    expect(orchestrator.pendingModelSwitches).toEqual([]);
+    expect(orchestrator.switchModel).toHaveBeenCalledWith(ctx, COPILOT_OPUS, expect.any(String));
+    expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+    expect(pi.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ customType: "pp-continuation", content: expect.stringContaining("Provider routing changed") }), { deliverAs: "followUp", triggerTurn: true });
+  });
+
+  it("outside the terminal, ends the run when nothing else serves the model or nothing takes the request over", async () => {
+    setCatalog([SUB]);
+    const pi = makePi();
+    const orchestrator = makeOrchestrator(pi);
+    orchestrator.switchModel = vi.fn(async () => true);
+    const rpc = () => ({ ...ctxOn(SUB), mode: "rpc", signal: new AbortController().signal, isIdle: () => false });
+    const waiting = rpc();
+    await expect(handleMainRateLimit(orchestrator, waiting, SUB)).resolves.toBe(true);
+    expect(waiting.abort).toHaveBeenCalled();
+    expect(pi.sendUserMessage).not.toHaveBeenCalled();
+    expect(orchestrator.pausedMainRoutes.get("claude-sub")).toMatchObject({ resume: true });
+
+    clearAllPauses(orchestrator);
+    clearPauses();
+    const settings = defaultRoutingSettings();
+    settings.providers.fallback.auto = false;
+    vi.mocked(loadRoutingSettings).mockReturnValue(settings);
+    const off = rpc();
+    await expect(handleMainRateLimit(orchestrator, off, SUB)).resolves.toBe(false);
+    expect(off.abort).toHaveBeenCalled();
+  });
+
+  it("in the terminal, still stops the run and continues once the session is idle", async () => {
+    vi.useFakeTimers();
+    setCatalog([SUB, COPILOT_OPUS]);
+    const pi = makePi();
+    const orchestrator = makeOrchestrator(pi);
+    orchestrator.routedMainSpec = SUB;
+    orchestrator.switchModel = vi.fn(async () => true);
+    let idle = false;
+    orchestrator.lastCtx = { isIdle: () => idle };
+    const ctx = { ...ctxOn(SUB), mode: "tui", signal: new AbortController().signal, isIdle: () => idle };
+    await handleMainRateLimit(orchestrator, ctx, SUB);
+    expect(ctx.abort).toHaveBeenCalled();
+    expect(orchestrator.switchModel).not.toHaveBeenCalled();
+    expect(orchestrator.pendingModelSwitches).toHaveLength(1);
+    expect(pi.sendUserMessage).not.toHaveBeenCalled();
+    idle = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => expect(orchestrator.switchModel).toHaveBeenCalled());
+    await vi.waitFor(() => expect(pi.sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("Provider routing changed"), expect.anything()));
+  });
+
   it.each([false, "throw"] as const)("still arms the probe when model switching returns %s", async (failure) => {
     setCatalog([SUB, COPILOT_OPUS]);
     const pi = makePi();

@@ -49,6 +49,7 @@ Read `references/prior-art.md` before the first search.
 - Medium or larger: work out 2–3 approaches. One of them mirrors the in-repo analogue. Another is the shape the strongest real-world reference uses. Recommend the one a maintainer could extend without rework, not the one with the smallest diff; a design that needs the next feature to undo it is not cheaper. Consult an eligible `advisor`, preferring another vendor, on the choice. Large or risky: consult every eligible advisor and weigh their disagreement rather than averaging it.
 - The proposal leads with the recommended approach and why, and cites its evidence: the in-repo analogue (`path:line`) and the outside references (links pinned to a commit). Say what you are borrowing, where you deliberately differ from the references and why, and what is out of scope.
 - Whenever you do propose, show concrete user-facing values before building them: names, flags, config keys, defaults, error messages and output shape. These are what the user will have to live with. Each default you choose comes with its tradeoff in one line: what it costs whoever relies on it, and why it is still the right one.
+- What the request or its issue leaves open (an "open question", a "maybe also", a suggested follow-up) is the user's to decide: it goes into the questions, never into scope. New user-visible output nobody asked for, such as a log line, a flag or a message, is such a decision too.
 
 ## Tests
 

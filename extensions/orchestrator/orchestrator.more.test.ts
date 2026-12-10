@@ -184,6 +184,18 @@ describe("Orchestrator — continuations", () => {
     expect(orchestrator.pendingContinuations.size).toBe(0);
   });
 
+  it("takes a queued continuation of the same text, in either visibility, when continuing in the run", () => {
+    const pi = makePi();
+    const orchestrator = make(pi);
+    orchestrator.lastCtx = { isIdle: () => false };
+    orchestrator.queueContinuation("go on");
+    orchestrator.queueContinuation("go on", true);
+    expect(orchestrator.pendingContinuations.size).toBe(2);
+    expect(orchestrator.continueInRun({ mode: "rpc", signal: new AbortController().signal }, "go on", true)).toBe(true);
+    expect(orchestrator.pendingContinuations.size).toBe(0);
+    if (orchestrator.idlePollTimer) clearTimeout(orchestrator.idlePollTimer);
+  });
+
   it("drops a continuation from an older generation or with no session", () => {
     const pi = makePi();
     const orchestrator = make(pi);

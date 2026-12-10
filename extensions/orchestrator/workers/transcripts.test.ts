@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pruneTranscripts, TranscriptStore, transcriptRoots } from "./transcripts.js";
 
@@ -55,6 +56,57 @@ describe("TranscriptStore", () => {
     const kept = new TranscriptStore(cwd, "s2", vi.fn(), cache);
     kept.open("w-1");
     expect(kept.fileFor("w-1")!.startsWith(join(cwd, ".pp"))).toBe(true);
+  });
+
+  describe("inside a git repository", () => {
+    let config: string;
+    const saved = { global: process.env.GIT_CONFIG_GLOBAL, nosystem: process.env.GIT_CONFIG_NOSYSTEM };
+
+    beforeEach(() => {
+      config = mkdtempSync(join(tmpdir(), "pp-transcripts-git-"));
+      writeFileSync(join(config, "gitconfig"), "");
+      process.env.GIT_CONFIG_GLOBAL = join(config, "gitconfig");
+      process.env.GIT_CONFIG_NOSYSTEM = "1";
+      execFileSync("git", ["init", "-q"], { cwd });
+    });
+
+    afterEach(() => {
+      for (const [key, value] of [["GIT_CONFIG_GLOBAL", saved.global], ["GIT_CONFIG_NOSYSTEM", saved.nosystem]] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(config, { recursive: true, force: true });
+    });
+
+    it("keeps transcripts in the project when a rule outside .pp/.gitignore ignores them", () => {
+      writeFileSync(join(cwd, ".pp", ".gitignore"), "state/\nlogs/\n");
+      writeFileSync(join(config, "ignore"), "/.pp/\n");
+      writeFileSync(join(config, "gitconfig"), `[core]\n\texcludesFile = ${join(config, "ignore")}\n`);
+      const warn = vi.fn();
+      const store = new TranscriptStore(cwd, "s", warn, cache);
+      store.open("w-1");
+      expect(store.fileFor("w-1")!.startsWith(join(cwd, ".pp", "workers"))).toBe(true);
+      expect(warn).not.toHaveBeenCalled();
+      expect(readFileSync(join(cwd, ".pp", ".gitignore"), "utf8")).toBe("state/\nlogs/\n");
+    });
+
+    it("does not trust a rule that ignores some files but not the folder", () => {
+      writeFileSync(join(cwd, ".pp", ".gitignore"), "*.jsonl\n!w-*.jsonl\n");
+      const warn = vi.fn();
+      const store = new TranscriptStore(cwd, "s", warn, cache);
+      store.open("w-1");
+      expect(store.fileFor("w-1")!.startsWith(cache)).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/outside the project/));
+    });
+
+    it("moves transcripts out when git says nothing ignores them", () => {
+      writeFileSync(join(cwd, ".pp", ".gitignore"), "logs/\n");
+      const warn = vi.fn();
+      const store = new TranscriptStore(cwd, "s", warn, cache);
+      store.open("w-1");
+      expect(store.fileFor("w-1")!.startsWith(cache)).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/outside the project/));
+    });
   });
 
   it("does not reuse a file left by an earlier session with the same worker id", async () => {
