@@ -60,6 +60,22 @@ function toolFor(current: LspManager) {
 }
 
 describe("server definitions", () => {
+  // A version manager's shim resolves before provisioning runs; once a working
+  // binary is installed, the server must start from it rather than the shim.
+  it("starts a server from the binary provisioning installed over a path found earlier", () => {
+    const results = Symbol.for("pi-pi:provision-results");
+    writeFileSync(join(dir, "pp-test-ls"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const current = manager({ test: { command: ["pp-test-ls"], extensions: [".test"], env: { PATH: dir } } });
+    const def = current.servers().find((server) => server.name === "test")!;
+    expect(current.commandPath(def)).toBe(join(dir, "pp-test-ls"));
+
+    (globalThis as any)[results] = new Map([["pp-test-ls", { status: "installed", binary: "pp-test-ls", path: "/opt/pp-test-ls", verification: "toolchain", version: "latest" }]]);
+    try {
+      expect(current.commandPath(def)).toBe("/opt/pp-test-ls");
+    } finally {
+      delete (globalThis as any)[results];
+    }
+  });
   it("layers global and project fields over the built-ins and adds new servers", () => {
     const { servers, errors } = resolveServers(
       { typescript: { command: ["/opt/tsls", "--stdio"] }, mock: { command: ["mock-ls"], extensions: ["mock"] } },

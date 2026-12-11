@@ -17,12 +17,14 @@ import { archiveFor, assetFor, platformKey, type ProvisionableTool, type Verific
 export interface ProvisionEffects {
   /** Resolve a command on PATH, or null. */
   which: (command: string) => string | null;
+  /** Whether a binary exits zero when run with `args`. */
+  runs: (path: string, args: readonly string[]) => boolean;
   /** Fetch a URL, returning its bytes, or throw. */
   fetchBytes: (url: string) => Promise<Buffer>;
   /** Fetch a URL as text, or throw. */
   fetchText: (url: string) => Promise<string>;
   /** Run a command to completion; throw on non-zero exit. */
-  run: (command: string, args: string[], options?: { cwd?: string; timeoutMs?: number }) => void;
+  run: (command: string, args: string[], options?: { cwd?: string; timeoutMs?: number; env?: Readonly<Record<string, string>> }) => void;
   /** Unpack `archive` into `dir`, returning the path of the extracted binary. */
   extract: (archive: Buffer, kind: string, binary: string, dir: string) => string;
   /** Delete whatever extraction staged, once the binary has been taken from it. */
@@ -164,7 +166,7 @@ function installFromToolchain(effects: ProvisionEffects, tool: ProvisionableTool
   if (!effects.which(tool.source.requires)) {
     return { status: "unavailable", binary: tool.binary, reason: `${tool.source.requires} is not on PATH` };
   }
-  effects.run(tool.source.command, tool.source.args, { timeoutMs: 600_000 });
+  effects.run(tool.source.command, tool.source.args, { timeoutMs: 600_000, env: tool.source.env });
   const path = effects.which(tool.binary);
   if (!path) {
     // The toolchain reported success and the binary still is not reachable —
@@ -174,11 +176,16 @@ function installFromToolchain(effects: ProvisionEffects, tool: ProvisionableTool
   return { status: "installed", binary: tool.binary, path, verification: "toolchain", version: "latest" };
 }
 
+function runsOnPath(effects: ProvisionEffects, tool: ProvisionableTool, path: string): boolean {
+  return !tool.probe || effects.runs(path, tool.probe);
+}
+
 /**
  * Install one tool, trying its candidates in manifest order.
  *
  * Returns `present` without touching the network when the binary already
- * resolves — provisioning must never shadow a working install the user chose.
+ * resolves and passes its probe — provisioning must never shadow a working
+ * install the user chose.
  */
 export async function provision(
   effects: ProvisionEffects,
@@ -189,9 +196,9 @@ export async function provision(
 
   const binary = candidates[0].binary;
   const existing = effects.which(binary);
-  if (existing) return { status: "present", binary, path: existing };
+  if (existing && runsOnPath(effects, candidates[0], existing)) return { status: "present", binary, path: existing };
 
-  const reasons: string[] = [];
+  const reasons: string[] = existing ? [`${existing} does not run`] : [];
   for (const tool of candidates) {
     try {
       const outcome = tool.source.kind === "github"
@@ -199,7 +206,13 @@ export async function provision(
         : tool.source.kind === "npm"
           ? installFromNpm(effects, tool, dir)
           : installFromToolchain(effects, tool);
-      if (outcome.status === "installed") return outcome;
+      if (outcome.status === "installed") {
+        const first = effects.which(binary);
+        if (first && !runsOnPath(effects, tool, first)) {
+          return { status: "failed", binary, reason: `installed ${outcome.path}, but ${first} comes first on PATH and does not run` };
+        }
+        return outcome;
+      }
       reasons.push(outcome.status === "unavailable" || outcome.status === "failed" ? outcome.reason : "");
     } catch (error: any) {
       reasons.push(error?.message ?? String(error));

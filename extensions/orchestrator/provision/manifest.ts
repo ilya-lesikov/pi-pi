@@ -20,7 +20,7 @@ export type VerificationKind = "checksum" | "registry" | "toolchain" | "none";
 export type ProvisionSource =
   | { kind: "github"; repo: string; asset: AssetPattern; checksumAsset?: (asset: string) => string; archive: ArchiveKind }
   | { kind: "npm"; package: string; bin: string }
-  | { kind: "toolchain"; command: string; args: string[]; requires: string };
+  | { kind: "toolchain"; command: string; args: string[]; requires: string; env?: Readonly<Record<string, string>> };
 
 /** Platform key: `${process.platform}-${process.arch}`. */
 export type PlatformKey = string;
@@ -49,6 +49,12 @@ export interface ProvisionableTool {
   readonly extensions?: readonly string[];
   readonly source: ProvisionSource;
   readonly verification: VerificationKind;
+  /**
+   * Arguments that make the binary exit zero when it works. A binary on PATH
+   * that fails them is treated as missing: a version manager's shim resolves
+   * for every toolchain version but runs only for one that has the tool.
+   */
+  readonly probe?: readonly string[];
 }
 
 const RIPGREP_ASSETS: Record<PlatformKey, string> = {
@@ -105,6 +111,8 @@ export const TOOLS: readonly ProvisionableTool[] = [
     // beside a rustup toolchain can disagree with the project's Rust version.
     source: { kind: "toolchain", command: "rustup", args: ["component", "add", "rust-analyzer"], requires: "rustup" },
     verification: "toolchain",
+    // rustup installs a rust-analyzer proxy that fails until the component is added.
+    probe: ["--version"],
   },
   {
     binary: "rust-analyzer",
@@ -119,14 +127,20 @@ export const TOOLS: readonly ProvisionableTool[] = [
     },
     // rust-analyzer publishes no digest beside its release assets.
     verification: "none",
+    probe: ["--version"],
   },
   {
     binary: "gopls",
     purpose: "Go code intelligence.",
     eager: false,
     extensions: [".go"],
-    source: { kind: "toolchain", command: "go", args: ["install", "golang.org/x/tools/gopls@latest"], requires: "go" },
+    // The latest gopls can require a newer Go than the one installed, and a
+    // version manager pins GOTOOLCHAIN=local, which turns that into a failed
+    // install; auto lets go fetch the toolchain the build needs. gopls supports
+    // projects on Go versions older than the one it was built with.
+    source: { kind: "toolchain", command: "go", args: ["install", "golang.org/x/tools/gopls@latest"], requires: "go", env: { GOTOOLCHAIN: "auto" } },
     verification: "toolchain",
+    probe: ["version"],
   },
   {
     binary: "typescript-language-server",

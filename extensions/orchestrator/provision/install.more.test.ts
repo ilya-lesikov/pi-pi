@@ -11,6 +11,7 @@ const PAYLOAD = Buffer.from("binary contents");
 function effects(overrides: Partial<ProvisionEffects> = {}): ProvisionEffects {
   return {
     which: () => null,
+    runs: () => true,
     fetchBytes: async () => PAYLOAD,
     fetchText: async () => "",
     run: () => {},

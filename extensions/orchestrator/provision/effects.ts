@@ -9,6 +9,7 @@ import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { which as whichOnPath } from "../lsp/servers.js";
 import type { ProvisionEffects } from "./install.js";
 
 const FETCH_TIMEOUT_MS = 120_000;
@@ -37,13 +38,26 @@ async function fetchWithin<T>(url: string, consume: (response: Response) => Prom
 }
 
 export const nodeProvisionEffects: ProvisionEffects = {
+  // PATH only: Windows `where` also searches the current directory, and the
+  // probe below would then run a binary the workspace put there.
   which(command) {
+    return whichOnPath(command);
+  },
+
+  runs(path, args) {
     try {
-      const lookup = process.platform === "win32" ? "where" : "which";
-      const out = execFileSync(lookup, [command], { encoding: "utf-8", stdio: "pipe", timeout: 5_000 });
-      return out.split("\n").map((line) => line.trim()).find((line) => line.length > 0) ?? null;
+      execFileSync(path, [...args], {
+        stdio: "ignore",
+        timeout: 10_000,
+        // A shim that traps SIGTERM would otherwise hold the session past the timeout.
+        killSignal: "SIGKILL",
+        // npm installs servers on Windows as .cmd shims, which only a shell runs.
+        shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(path),
+        windowsHide: true,
+      });
+      return true;
     } catch {
-      return null;
+      return false;
     }
   },
 
@@ -58,6 +72,7 @@ export const nodeProvisionEffects: ProvisionEffects = {
   run(command, args, options) {
     execFileSync(command, args, {
       cwd: options?.cwd,
+      env: options?.env ? { ...process.env, ...options.env } : undefined,
       timeout: options?.timeoutMs ?? 300_000,
       stdio: "pipe",
       encoding: "utf-8",

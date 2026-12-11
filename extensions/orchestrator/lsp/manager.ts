@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { provisionResults } from "../provision/session.js";
 import { DEFAULT_TIMEOUTS, LspClient, type ClientTimeouts } from "./client.js";
 import { findRoot, resolveServers, serversForFile, which, type ServerConfig, type ServerDef } from "./servers.js";
 import type { Diagnostic } from "./types.js";
@@ -71,6 +72,10 @@ export class LspManager {
 
   /** The executable a server runs, looked up again while it is missing so a server installed mid-session is found. */
   commandPath(def: ServerDef): string | null {
+    // A path found before provisioning replaced it — a version manager's shim
+    // that does not run — must give way to the installed binary.
+    const installed = provisionResults().find((outcome) => outcome.binary === def.command[0] && outcome.status === "installed");
+    if (installed?.status === "installed") return installed.path;
     const cached = this.paths.get(def.name);
     if (cached) return cached;
     const found = which(def.command[0]!, { ...process.env, ...def.env });

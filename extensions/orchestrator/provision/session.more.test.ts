@@ -12,6 +12,7 @@ const fake = vi.hoisted(() => ({
 vi.mock("./effects.js", () => ({
   nodeProvisionEffects: {
     which: (command: string) => fake.which(command),
+    runs: () => true,
     fetchText: (url: string) => fake.fetchText(url),
     fetchBytes: async () => { throw new Error("offline"); },
     run: (command: string, args: string[]) => fake.run(command, args),

@@ -11,6 +11,7 @@ const PAYLOAD = Buffer.from("binary contents");
 function effects(overrides: Partial<ProvisionEffects> = {}): ProvisionEffects {
   return {
     which: () => null,
+    runs: () => true,
     fetchBytes: async () => PAYLOAD,
     fetchText: async () => "",
     run: () => {},
@@ -124,6 +125,60 @@ describe("provisioning decisions", () => {
 
     expect(outcome.status).toBe("failed");
     expect((outcome as any).reason).toMatch(/still not on PATH/);
+  });
+
+  // A version manager's shim (mise, asdf) resolves on PATH for every version of
+  // the toolchain, but runs only for one that has the tool installed.
+  it("installs over a binary on PATH that does not run", async () => {
+    let installed = false;
+    const run = vi.fn(() => { installed = true; });
+    const runs = vi.fn((path: string) => path !== "/home/u/.mise/shims/gopls");
+    const outcome = await provision(
+      effects({
+        which: (cmd) => (cmd === "go" ? "/usr/bin/go" : installed ? "/home/u/go/bin/gopls" : "/home/u/.mise/shims/gopls"),
+        runs,
+        run,
+      }),
+      toolsFor("gopls"),
+      dir,
+    );
+
+    expect(run).toHaveBeenCalledWith("go", ["install", "golang.org/x/tools/gopls@latest"], expect.objectContaining({ env: { GOTOOLCHAIN: "auto" } }));
+    expect(outcome).toMatchObject({ status: "installed", path: "/home/u/go/bin/gopls" });
+    expect(runs.mock.calls).toEqual([["/home/u/.mise/shims/gopls", ["version"]], ["/home/u/go/bin/gopls", ["version"]]]);
+  });
+
+  it("fails when PATH still resolves the broken binary after installing", async () => {
+    const outcome = await provision(
+      effects({
+        which: (cmd) => (cmd === "go" ? "/usr/bin/go" : "/home/u/.mise/shims/gopls"),
+        runs: () => false,
+      }),
+      toolsFor("gopls"),
+      dir,
+    );
+
+    expect(outcome.status).toBe("failed");
+    expect((outcome as any).reason).toMatch(/\/home\/u\/\.mise\/shims\/gopls comes first on PATH and does not run/);
+  });
+
+  // The download lands in pi-pi's bin dir, which sits last on PATH, so a proxy
+  // that does not run still wins every lookup.
+  it("fails a download that a broken binary earlier on PATH shadows", async () => {
+    const download = toolsFor("rust-analyzer").find((tool) => tool.source.kind === "github")!;
+    const asset = assetFor(download, platformKey(), "2026-09-21")!;
+    const outcome = await provision(
+      effects({
+        which: (cmd) => (cmd === "rust-analyzer" ? "/home/u/.cargo/bin/rust-analyzer" : null),
+        runs: (path) => path !== "/home/u/.cargo/bin/rust-analyzer",
+        fetchText: async () => release("2026-09-21", [asset]),
+      }),
+      [download],
+      dir,
+    );
+
+    expect(outcome.status).toBe("failed");
+    expect((outcome as any).reason).toMatch(/\.cargo\/bin\/rust-analyzer comes first on PATH and does not run/);
   });
 
   it("says which platform is unserved rather than failing opaquely", async () => {

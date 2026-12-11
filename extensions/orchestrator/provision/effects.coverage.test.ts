@@ -86,6 +86,27 @@ describe("run", () => {
   it("throws on a non-zero exit", () => {
     expect(() => effects.run("sh", ["-c", "exit 3"])).toThrow();
   });
+
+  it("adds the given env to the inherited one", () => {
+    expect(() => effects.run("sh", ["-c", 'test "$PP_PROVISION_ENV" = set && test -n "$PATH"'], { env: { PP_PROVISION_ENV: "set" } })).not.toThrow();
+  });
+});
+
+describe("runs", () => {
+  function script(body: string): string {
+    const path = join(scratch(), "tool");
+    writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return path;
+  }
+
+  it("is true for a zero exit and false for a non-zero one", () => {
+    expect(effects.runs(script('test "$1" = version'), ["version"])).toBe(true);
+    expect(effects.runs(script("exit 1"), ["version"])).toBe(false);
+  });
+
+  it("is false for a binary that is not there", () => {
+    expect(effects.runs(join(scratch(), "missing"), ["version"])).toBe(false);
+  });
 });
 
 describe("extract", () => {
