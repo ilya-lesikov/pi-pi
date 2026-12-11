@@ -143,6 +143,42 @@ describe("fetchOpenRouterMetadata", () => {
     expect(out["gemini-3.1-pro"]).toBeTruthy();
   });
 
+  // Kimi and the routed or `-official` ids had no OpenRouter id, so they ran on
+  // the fallback 200K window and 32K output with no price.
+  it("maps the gateway's Kimi, GLM, Qwen, Gemini and routed ids to their openrouter ids", async () => {
+    const mod = await loadModule(makeTempDir());
+    stubFetch(() => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: [
+          { id: "moonshotai/kimi-k3.1-pro", context_length: 1048576, top_provider: { max_completion_tokens: 693000 } },
+          { id: "z-ai/glm-5.4", context_length: 1048576 },
+          { id: "z-ai/glm-5.3", context_length: 1048576 },
+          { id: "deepseek/deepseek-v4-pro", context_length: 1048576 },
+          { id: "qwen/qwen3.8-27b", context_length: 1024000 },
+          { id: "google/gemini-3.8-flash", context_length: 1048576 },
+        ],
+      }),
+    }));
+    const out = await mod.fetchOpenRouterMetadata([
+      "kimi-k3.1-pro",
+      "z-ai/glm-5.4-official",
+      "z-ai/glm-5.3",
+      "zdr/deepseek-v4-pro",
+      "zdr/z-ai/glm-5.4-official",
+      "qwen3.8-27b",
+      "gemini-3.8-flash",
+    ]);
+    expect(out["kimi-k3.1-pro"]).toMatchObject({ context_length: 1048576, max_completion_tokens: 693000 });
+    expect(out["z-ai/glm-5.4-official"]?.context_length).toBe(1048576);
+    expect(out["z-ai/glm-5.3"]?.context_length).toBe(1048576);
+    expect(out["zdr/deepseek-v4-pro"]?.context_length).toBe(1048576);
+    expect(out["zdr/z-ai/glm-5.4-official"]?.context_length).toBe(1048576);
+    expect(out["qwen3.8-27b"]?.context_length).toBe(1024000);
+    expect(out["gemini-3.8-flash"]?.context_length).toBe(1048576);
+  });
+
   it("maps subscription-prefixed claude ids to their openrouter metadata", async () => {
     const mod = await loadModule(makeTempDir());
     stubFetch(() => ({
@@ -939,7 +975,7 @@ describe("updateFlantInfra", () => {
     });
 
     expect((await mod.updateFlantInfra(makePi())).ok).toBe(true);
-    expect(JSON.parse(readFileSync(cachePath, "utf-8")).unmappedModels).toEqual({ "qwen3.8-27b": "qwen/qwen-3.8-27b" });
+    expect(JSON.parse(readFileSync(cachePath, "utf-8")).unmappedModels).toEqual({ "qwen3.8-27b": "qwen/qwen3.8-27b" });
 
     const callsAfterFirst = fetchFn.mock.calls.length;
     expect((await mod.updateFlantInfra(makePi())).ok).toBe(true);

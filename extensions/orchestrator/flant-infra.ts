@@ -53,7 +53,7 @@ export interface LlmApiCache {
 }
 
 const GEMINI_MAP: Record<string, string> = {
-  "gemini-3-flash": "google/gemini-3.0-flash",
+  "gemini-3-flash": "google/gemini-3-flash-preview",
   "gemini-3.1-flash-lite": "google/gemini-3.1-flash-lite-preview",
   "gemini-3.1-pro": "google/gemini-3.1-pro-preview",
 };
@@ -842,23 +842,22 @@ function mapClaudeModelId(modelId: string): string {
     : `anthropic/claude-${version}`;
 }
 
-function normalizeQwenRest(rest: string): string {
-  let value = rest;
-  if (value.startsWith("-")) value = value.slice(1);
-  if (!value) return "default";
-  return value;
-}
-
 function mapFlantToOpenRouterId(modelId: string): string | null {
-  if (GEMINI_MAP[modelId]) return GEMINI_MAP[modelId];
-  if (modelId.startsWith("claude-")) return mapClaudeModelId(modelId);
-  if (modelId.startsWith("gpt-")) return `openai/${modelId}`;
-  if (modelId.startsWith("deepseek-")) return `deepseek/deepseek-${modelId.slice("deepseek-".length)}`;
-  if (modelId.startsWith("grok-")) return `x-ai/grok-${modelId.slice("grok-".length)}`;
-  if (modelId.startsWith("minimax-")) return `minimax/minimax-${modelId.slice("minimax-".length)}`;
-  if (modelId.startsWith("qwen")) return `qwen/qwen-${normalizeQwenRest(modelId.slice("qwen".length))}`;
-  if (modelId.startsWith("o3-")) return `openai/o3-${modelId.slice("o3-".length)}`;
-  if (modelId.startsWith("sonar-")) return `perplexity/sonar-${modelId.slice("sonar-".length)}`;
+  // `zdr/` is the gateway's zero-retention route and `-official` its route to
+  // the model's own vendor; both serve the model OpenRouter lists without them.
+  const id = modelId.replace(/^zdr\//, "").replace(/-official$/, "");
+  if (GEMINI_MAP[id]) return GEMINI_MAP[id];
+  if (id.includes("/")) return id;
+  if (id.startsWith("claude-")) return mapClaudeModelId(id);
+  if (id.startsWith("gpt-")) return `openai/${id}`;
+  if (id.startsWith("gemini-")) return `google/${id}`;
+  if (id.startsWith("kimi-")) return `moonshotai/${id}`;
+  if (id.startsWith("deepseek-")) return `deepseek/${id}`;
+  if (id.startsWith("grok-")) return `x-ai/${id}`;
+  if (id.startsWith("minimax-")) return `minimax/${id}`;
+  if (id.startsWith("qwen")) return `qwen/${id}`;
+  if (id.startsWith("o3-")) return `openai/${id}`;
+  if (id.startsWith("sonar-")) return `perplexity/${id}`;
   return null;
 }
 
@@ -1191,6 +1190,11 @@ const SESSION_AFFINITY_COMPAT = { sendSessionAffinityHeaders: true, sessionAffin
  */
 const FALLBACK_CONTEXT_WINDOW = 200_000;
 
+// OpenRouter's listed output limit can exceed what the upstream accepts:
+// MiniMax M4 is listed at 524288, and MiniMax rejects anything above 262144.
+// No turn needs more, so no gateway model is registered with more.
+const MAX_OUTPUT_TOKENS = 262_144;
+
 const fallbackWindowLogged = new Set<string>();
 
 function noteFallbackWindow(modelId: string, declared: OpenRouterModelData | undefined, resolved: number): void {
@@ -1222,7 +1226,7 @@ function buildProviderModelConfig(
       cacheWrite: toNumber(modelMeta?.pricing.cacheWrite, 0) * 1_000_000,
     },
     contextWindow: toNumber(modelMeta?.context_length, FALLBACK_CONTEXT_WINDOW),
-    maxTokens: toNumber(modelMeta?.max_completion_tokens, 32000),
+    maxTokens: Math.min(toNumber(modelMeta?.max_completion_tokens, 32000), MAX_OUTPUT_TOKENS),
   };
 }
 

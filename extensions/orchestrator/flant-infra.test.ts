@@ -109,6 +109,22 @@ describe("flant-infra", () => {
     expect(pi.registered.has("pp-flant-openai")).toBe(false);
   });
 
+  // OpenRouter advertises 524288 output tokens for MiniMax M4, and MiniMax
+  // rejects every request asking for more than 262144.
+  it("caps the output a gateway model is registered with", async () => {
+    const dir = makeTempDir();
+    process.env.LLM_API_KEY = "sk-gateway-test";
+    const mod = await loadFlantInfraModule(dir);
+    const pi = recordingPi();
+    const meta = (max: number) => ({ name: "m", context_length: 1_000_000, max_completion_tokens: max, pricing: { prompt: 0, completion: 0, cacheRead: 0, cacheWrite: 0 }, modality: "text" });
+
+    mod.registerFlantProviders(pi, ["minimax-m4", "gpt-6-astra"], { "minimax-m4": meta(524_288), "gpt-6-astra": meta(128_000) });
+
+    const models = pi.registered.get("pp-flant-openai").models;
+    expect(models.find((m: any) => m.id === "minimax-m4").maxTokens).toBe(262_144);
+    expect(models.find((m: any) => m.id === "gpt-6-astra").maxTokens).toBe(128_000);
+  });
+
   it("registerFlantProviders is idempotent across repeated calls", async () => {
     const dir = makeTempDir();
     process.env.LLM_API_KEY = "sk-gateway-test";
