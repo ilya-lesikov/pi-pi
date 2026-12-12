@@ -143,6 +143,7 @@ interface CopilotOAuthCreds extends AnthropicOAuthCreds {
 // models this matters for.
 let modelRegistryRef: {
   getApiKeyForProvider?: (provider: string) => Promise<string | undefined>;
+  getProviderAuth?: (provider: string) => Promise<{ auth?: { apiKey?: string } } | undefined>;
   find?: (provider: string, modelId: string) => { compat?: unknown; thinkingLevelMap?: unknown; contextWindow?: number; maxTokens?: number; input?: string[]; reasoning?: boolean } | undefined;
   getAll?: () => Array<{ provider?: string; id?: string }>;
 } | null = null;
@@ -164,10 +165,29 @@ function readOAuthEntry<T extends AnthropicOAuthCreds>(authPath: string, provide
  * and persists to auth.json itself, then re-read the persisted entry. Returns
  * null when no registry is available or pi could not produce a fresh token.
  */
-async function refreshViaModelRegistry<T extends AnthropicOAuthCreds>(authPath: string, provider: string): Promise<T | null> {
+/**
+ * Have pi renew a provider's OAuth credential. `getApiKeyForProvider` swallows
+ * the failure, which leaves a logout unexplained; `getProviderAuth` throws it,
+ * and the provider's own reason (OpenAI's `refresh_token_invalidated`,
+ * `refresh_token_reused`, `account_deactivated`) is what tells a pi renewal
+ * bug from an account the provider flagged.
+ */
+async function renewThroughRegistry(provider: string): Promise<string | undefined> {
   const registry = modelRegistryRef;
-  if (!registry?.getApiKeyForProvider) return null;
-  const apiKey = await registry.getApiKeyForProvider(provider);
+  if (!registry) return undefined;
+  try {
+    if (!registry.getProviderAuth) return await registry.getApiKeyForProvider?.(provider);
+    return (await registry.getProviderAuth(provider))?.auth?.apiKey;
+  } catch (err: any) {
+    const message = String(err?.message ?? err);
+    const reason = /"error_reason"\s*:\s*"([^"]+)"/.exec(message)?.[1] ?? /"error"\s*:\s*"([^"]+)"/.exec(message)?.[1];
+    getLogger().warn({ s: "flant", provider, reason, err: message.slice(0, 500) }, "renewing the oauth credential failed");
+    return undefined;
+  }
+}
+
+async function refreshViaModelRegistry<T extends AnthropicOAuthCreds>(authPath: string, provider: string): Promise<T | null> {
+  const apiKey = await renewThroughRegistry(provider);
   if (!apiKey) return null;
   const entry = readOAuthEntry<T>(authPath, provider);
   if (!entry || typeof entry.access !== "string" || !entry.access) return null;
@@ -299,11 +319,7 @@ export async function forceRefreshCodexOAuthToken(failedAt: number = Date.now())
       log.warn({ s: "flant", err: err?.message }, "could not mark the rejected chatgpt credential for renewal");
       if (!cleared) return { status: "failed" };
     }
-    try {
-      await modelRegistryRef.getApiKeyForProvider(CODEX_PROVIDER);
-    } catch (err: any) {
-      log.warn({ s: "flant", err: err?.message }, "renewing the rejected chatgpt credential failed");
-    }
+    await renewThroughRegistry(CODEX_PROVIDER);
     const renewed = readOAuthEntry<AnthropicOAuthCreds>(authPath, CODEX_PROVIDER);
     const token = typeof renewed?.access === "string" ? renewed.access : "";
     if (!token || token === current || typeof renewed?.expires !== "number" || renewed.expires <= Date.now()) return { status: "failed" };

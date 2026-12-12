@@ -1002,6 +1002,35 @@ describe("flant-infra", () => {
     expect(mod.readCodexOAuthToken()).toBe("fresh");
   });
 
+  it("logs why pi could not renew the ChatGPT credential", async () => {
+    const dir = makeTempDir();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "auth.json"),
+      JSON.stringify({ "openai-codex": { type: "oauth", access: "stale", refresh: "codex-refresh", expires: Date.now() - 1 } }),
+      "utf-8",
+    );
+    const warned: Array<{ fields: any; message: string }> = [];
+    const quiet = () => {};
+    vi.doMock("./log.js", () => ({
+      getLogger: () => ({ debug: quiet, info: quiet, error: quiet, warn: (fields: any, message: string) => warned.push({ fields, message }) }),
+    }));
+    try {
+      const mod = await loadFlantInfraModule(dir);
+      mod.setModelRegistry({
+        getApiKeyForProvider: async () => undefined,
+        getProviderAuth: async () => {
+          throw new Error('OAuth refresh failed for openai-codex: OpenAI OAuth token request failed (400): {"error":"invalid_grant","error_reason":"refresh_token_invalidated"}');
+        },
+      });
+
+      await expect(mod.refreshCodexOAuthToken()).resolves.toBeNull();
+      expect(warned).toEqual([expect.objectContaining({ fields: expect.objectContaining({ provider: "openai-codex", reason: "refresh_token_invalidated" }) })]);
+    } finally {
+      vi.doUnmock("./log.js");
+    }
+  });
+
   it("keeps supporting COPILOT_GITHUB_TOKEN for the Copilot tier", async () => {
     const dir = makeTempDir();
     process.env.COPILOT_GITHUB_TOKEN = "github_pat_test";
