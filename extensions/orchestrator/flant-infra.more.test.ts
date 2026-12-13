@@ -1311,6 +1311,26 @@ describe("forceRefreshCodexOAuthToken", () => {
     expect(reg.getApiKeyForProvider).toHaveBeenCalledTimes(1);
   });
 
+  it("does not recreate OAuth after a concurrent logout or API-key replacement", async () => {
+    const dir = makeTempDir();
+    const authPath = join(dir, "auth.json");
+    writeFileSync(authPath, JSON.stringify({
+      openai: { type: "oauth", access: "official-old", refresh: "rt", expires: Date.now() + 86_400_000 },
+    }), "utf-8");
+    const mod = await loadModule(dir);
+    const getApiKeyForProvider = vi.fn();
+    mod.setModelRegistry({ getApiKeyForProvider });
+    const release = await lockfile.lock(authPath, { stale: 10000 });
+    const pending = mod.forceRefreshCodexOAuthToken(Date.now(), "openai");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    writeFileSync(authPath, JSON.stringify({ openai: { type: "api_key", key: "sk-new" } }), "utf-8");
+    await release();
+
+    await expect(pending).resolves.toEqual({ status: "failed" });
+    expect(JSON.parse(readFileSync(authPath, "utf-8")).openai).toEqual({ type: "api_key", key: "sk-new" });
+    expect(getApiKeyForProvider).not.toHaveBeenCalled();
+  });
+
   it("fails when the login itself is gone", async () => {
     const dir = makeTempDir();
     writeCodex(dir);

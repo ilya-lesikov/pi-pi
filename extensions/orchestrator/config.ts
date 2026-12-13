@@ -6,7 +6,18 @@ import lockfile from "proper-lockfile";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isValidLogLevel, getLogger, type LogLevel } from "./log.js";
 import { CONFIG_SCHEMA, migrateConfigLayer } from "./config-migration.js";
+import {
+  DEFAULT_PROVIDER_ORDER,
+  FAMILY_SLOTS,
+  FAMILIES,
+  PROVIDER_NAMES,
+  type FamilyName,
+  type ModelSetName,
+  type ProviderName,
+  type SlotName,
+} from "./model-registry.js";
 
+export type { FamilyName, ModelSetName, ProviderName, SlotName } from "./model-registry.js";
 export type DurationValue = string | number;
 export type SimpleSubagentRole = "explore" | "librarian" | "task";
 // Dynamic on-demand subagent pools: advisor / reviewer / deep-debugger are
@@ -15,10 +26,8 @@ export type SimpleSubagentRole = "explore" | "librarian" | "task";
 export type PoolKey = "advisors" | "reviewers" | "deepDebuggers";
 export const POOL_KEYS = ["advisors", "reviewers", "deepDebuggers"] as const;
 
-export type ProviderName = "claude-sub" | "codex" | "copilot" | "llm-api";
 export type ClaudeSubRoute = "direct" | "llm-api";
-export type FamilyName = "claude" | "gpt";
-export type SlotName = "haiku" | "sonnet" | "opus" | "fable" | "luna" | "terra" | "sol" | "astra";
+export type MoonshotRegion = "global" | "cn";
 
 export interface ProvidersConfig {
   /** Priority: the first enabled provider that serves a model wins. */
@@ -26,6 +35,10 @@ export interface ProvidersConfig {
   "claude-sub": { enabled: boolean; route: ClaudeSubRoute[] };
   codex: { enabled: boolean };
   copilot: { enabled: boolean };
+  zai: { enabled: boolean };
+  "kimi-code": { enabled: boolean };
+  moonshot: { enabled: boolean; region: MoonshotRegion };
+  minimax: { enabled: boolean };
   "llm-api": { enabled: boolean; autoUpdate: boolean; cacheTTLDays: number };
   fallback: { auto: boolean; retryAfterMinutes: number };
 }
@@ -163,6 +176,16 @@ export interface LspConfig {
   servers: Record<string, LspServerConfig>;
 }
 
+export interface AgentProfileConfig {
+  main: AgentConfig;
+  /** One-shot text in, text out for callers outside a session (`pi -p --pp-agent quick`), such as bb's thread titles. */
+  quick: AgentConfig;
+  subagents: {
+    simple: Record<SimpleSubagentRole, AgentConfig>;
+    pools: Record<PoolKey, PoolEntry[]>;
+  };
+}
+
 export interface PiPiConfig {
   general: {
     logLevel: LogLevel;
@@ -195,15 +218,12 @@ export interface PiPiConfig {
   images: ImagesConfig;
   providers: ProvidersConfig;
   models: ModelsConfig;
-  agents: {
-    main: AgentConfig;
-    /** One-shot text in, text out for callers outside a session (`pi -p --pp-agent quick`), such as bb's thread titles. */
-    quick: AgentConfig;
+  agents: AgentProfileConfig & {
+    /** Manual model-stack selection. It never changes because credentials are absent. */
+    set: ModelSetName;
+    /** Set-specific profiles keep customizations when the active set changes. */
+    sets: { chinese: AgentProfileConfig };
     maxConcurrentSubagents: number;
-    subagents: {
-      simple: Record<SimpleSubagentRole, AgentConfig>;
-      pools: Record<PoolKey, PoolEntry[]>;
-    };
   };
   performance: {
     commands: {
@@ -289,20 +309,28 @@ const DEFAULT_CONFIG: PiPiConfig = {
     maxBytes: 768 * 1024,
   },
   providers: {
-    order: ["claude-sub", "codex", "copilot", "llm-api"],
+    order: [...DEFAULT_PROVIDER_ORDER],
     // Every provider is on by default and costs nothing without credentials:
     // one without them serves no models, so resolution passes over it.
     "claude-sub": { enabled: true, route: ["llm-api", "direct"] },
     codex: { enabled: true },
     copilot: { enabled: true },
+    zai: { enabled: true },
+    "kimi-code": { enabled: true },
+    moonshot: { enabled: true, region: "global" },
+    minimax: { enabled: true },
     "llm-api": { enabled: true, autoUpdate: true, cacheTTLDays: 3 },
     fallback: { auto: true, retryAfterMinutes: 10 },
   },
   models: {
     claude: { override: null, pins: {} },
     gpt: { override: null, pins: {} },
+    glm: { override: null, pins: {} },
+    kimi: { override: null, pins: {} },
+    minimax: { override: null, pins: {} },
   },
   agents: {
+    set: "western",
     main: { model: "claude/opus", thinking: "high" },
     quick: { model: "claude/haiku", thinking: "off" },
     maxConcurrentSubagents: 7,
@@ -328,6 +356,33 @@ const DEFAULT_CONFIG: PiPiConfig = {
           { enabled: true, model: "gpt/astra:pro", thinking: "high" },
           { enabled: true, model: "claude/fable", thinking: "high" },
         ],
+      },
+    },
+    sets: {
+      chinese: {
+        main: { model: "glm/flagship", thinking: "high" },
+        quick: { model: "glm/flash", thinking: "off" },
+        subagents: {
+          simple: {
+            explore: { model: "glm/flash", thinking: "medium" },
+            librarian: { model: "glm/flash", thinking: "medium" },
+            task: { model: "glm/flagship", thinking: "medium" },
+          },
+          pools: {
+            advisors: [
+              { enabled: true, model: "kimi/flagship", thinking: "high" },
+              { enabled: true, model: "minimax/flagship", thinking: "high" },
+            ],
+            reviewers: [
+              { enabled: true, model: "kimi/flagship", thinking: "high" },
+              { enabled: true, model: "minimax/flagship", thinking: "high" },
+            ],
+            deepDebuggers: [
+              { enabled: true, model: "kimi/flagship", thinking: "high" },
+              { enabled: true, model: "minimax/flagship", thinking: "high" },
+            ],
+          },
+        },
       },
     },
   },
@@ -440,12 +495,7 @@ function validateImages(value: unknown): void {
   ensureNumberInRange(i.maxBytes, "config.images.maxBytes", 1024, 5 * 1024 * 1024);
 }
 
-const PROVIDER_NAMES: readonly ProviderName[] = ["claude-sub", "codex", "copilot", "llm-api"];
 const CLAUDE_SUB_ROUTES: readonly ClaudeSubRoute[] = ["direct", "llm-api"];
-const FAMILY_SLOTS: Record<FamilyName, readonly SlotName[]> = {
-  claude: ["haiku", "sonnet", "opus", "fable"],
-  gpt: ["luna", "terra", "sol", "astra"],
-};
 
 function ensureUniqueList<T extends string>(value: unknown, allowed: readonly T[], path: string, nonEmpty: boolean): void {
   if (value === undefined) return;
@@ -464,6 +514,12 @@ function validateProviders(value: unknown): void {
   }
   if (p["claude-sub"] !== undefined) {
     ensureUniqueList((p["claude-sub"] as Record<string, unknown>).route, CLAUDE_SUB_ROUTES, "config.providers.claude-sub.route", true);
+  }
+  if (p.moonshot !== undefined) {
+    const region = (p.moonshot as Record<string, unknown>).region;
+    if (region !== undefined && region !== "global" && region !== "cn") {
+      throw new Error('config.providers.moonshot.region must be "global" or "cn"');
+    }
   }
   if (p["llm-api"] !== undefined) {
     const api = p["llm-api"] as Record<string, unknown>;
@@ -492,7 +548,7 @@ function validateSlotMap(value: unknown, family: FamilyName, path: string, allow
 function validateModels(value: unknown): void {
   const m = requireObject(value, "config.models");
   for (const key of Object.keys(m)) {
-    if (!(key in FAMILY_SLOTS)) throw new Error(`config.models.${key} is not a family (expected claude or gpt)`);
+    if (!(key in FAMILY_SLOTS)) throw new Error(`config.models.${key} is not a family (expected ${FAMILIES.join(", ")})`);
   }
   for (const family of Object.keys(FAMILY_SLOTS) as FamilyName[]) {
     if (m[family] === undefined) continue;
@@ -567,6 +623,28 @@ function validatePoolEntryPartial(value: unknown, path: string): void {
   ensureString(entry.thinking, `${path}.thinking`);
 }
 
+function validateAgentProfilePartial(value: unknown, path: string): void {
+  const profile = requireObject(value, path);
+  if (profile.main !== undefined) validateAgentPartial(profile.main, `${path}.main`);
+  if (profile.quick !== undefined) validateAgentPartial(profile.quick, `${path}.quick`);
+  if (profile.subagents === undefined) return;
+  const subagents = requireObject(profile.subagents, `${path}.subagents`);
+  if (subagents.simple !== undefined) {
+    const simple = requireObject(subagents.simple, `${path}.subagents.simple`);
+    for (const role of SIMPLE_SUBAGENT_ROLES) {
+      if (simple[role] !== undefined) validateAgentPartial(simple[role], `${path}.subagents.simple.${role}`);
+    }
+  }
+  if (subagents.pools !== undefined) {
+    const pools = requireObject(subagents.pools, `${path}.subagents.pools`);
+    for (const poolKey of POOL_KEYS) {
+      if (pools[poolKey] === undefined) continue;
+      if (!Array.isArray(pools[poolKey])) throw new Error(`${path}.subagents.pools.${poolKey} must be an array`);
+      pools[poolKey].forEach((entry: unknown, i: number) => validatePoolEntryPartial(entry, `${path}.subagents.pools.${poolKey}[${i}]`));
+    }
+  }
+}
+
 export function validateConfig(config: Record<string, any>): void {
   if (config.general !== undefined) {
     const general = requireObject(config.general, "config.general");
@@ -623,42 +701,17 @@ export function validateConfig(config: Record<string, any>): void {
 
   if (config.agents !== undefined) {
     const agents = requireObject(config.agents, "config.agents");
-
+    if (agents.set !== undefined && agents.set !== "western" && agents.set !== "chinese") {
+      throw new Error('config.agents.set must be "western" or "chinese"');
+    }
     ensureMaxConcurrentSubagents(agents.maxConcurrentSubagents);
-
-    if (agents.main !== undefined) {
-      validateAgentPartial(agents.main, "config.agents.main");
-    }
-
-    if (agents.quick !== undefined) {
-      validateAgentPartial(agents.quick, "config.agents.quick");
-    }
-
-    if (agents.subagents !== undefined) {
-      const subagents = requireObject(agents.subagents, "config.agents.subagents");
-
-      if (subagents.simple !== undefined) {
-        const simple = requireObject(subagents.simple, "config.agents.subagents.simple");
-        for (const role of SIMPLE_SUBAGENT_ROLES) {
-          if (simple[role] !== undefined) {
-            validateAgentPartial(simple[role], `config.agents.subagents.simple.${role}`);
-          }
-        }
+    validateAgentProfilePartial(agents, "config.agents");
+    if (agents.sets !== undefined) {
+      const sets = requireObject(agents.sets, "config.agents.sets");
+      for (const name of Object.keys(sets)) {
+        if (name !== "chinese") throw new Error(`config.agents.sets.${name} is not a model set`);
       }
-
-      if (subagents.pools !== undefined) {
-        const pools = requireObject(subagents.pools, "config.agents.subagents.pools");
-        for (const poolKey of POOL_KEYS) {
-          if (pools[poolKey] !== undefined) {
-            if (!Array.isArray(pools[poolKey])) {
-              throw new Error(`config.agents.subagents.pools.${poolKey} must be an array`);
-            }
-            pools[poolKey].forEach((entry: unknown, i: number) => {
-              validatePoolEntryPartial(entry, `config.agents.subagents.pools.${poolKey}[${i}]`);
-            });
-          }
-        }
-      }
+      if (sets.chinese !== undefined) validateAgentProfilePartial(sets.chinese, "config.agents.sets.chinese");
     }
   }
 
@@ -724,12 +777,35 @@ function ensureMaxConcurrentSubagents(value: unknown): void {
   }
 }
 
+function applyActiveModelSet(config: Record<string, any>): void {
+  const agents = config.agents;
+  if (agents?.set !== "chinese") return;
+  const profile = agents.sets?.chinese;
+  if (!profile) throw new Error("config.agents.sets.chinese must be an object");
+  agents.main = structuredClone(profile.main);
+  agents.quick = structuredClone(profile.quick);
+  agents.subagents = structuredClone(profile.subagents);
+}
+
 function ensureMergedAgent(agent: AgentConfig, path: string): void {
   if (typeof agent?.model !== "string" || agent.model.length === 0) {
     throw new Error(`${path}.model must be a non-empty string`);
   }
   if (typeof agent.thinking !== "string" || agent.thinking.length === 0) {
     throw new Error(`${path}.thinking must be a non-empty string`);
+  }
+}
+
+function ensureMergedAgentProfile(profile: AgentProfileConfig, path: string): void {
+  ensureMergedAgent(profile.main, `${path}.main`);
+  ensureMergedAgent(profile.quick, `${path}.quick`);
+  for (const role of SIMPLE_SUBAGENT_ROLES) {
+    ensureMergedAgent(profile.subagents.simple[role], `${path}.subagents.simple.${role}`);
+  }
+  for (const poolKey of POOL_KEYS) {
+    const pool = profile.subagents.pools?.[poolKey];
+    if (!Array.isArray(pool)) throw new Error(`${path}.subagents.pools.${poolKey} must be an array`);
+    pool.forEach((entry, i) => ensureMergedAgent(entry, `${path}.subagents.pools.${poolKey}[${i}]`));
   }
 }
 
@@ -741,21 +817,7 @@ export function validateMergedConfig(config: Record<string, any>): void {
   }
 
   ensureMaxConcurrentSubagents(typed.agents?.maxConcurrentSubagents);
-
-  ensureMergedAgent(typed.agents.main, "config.agents.main");
-  ensureMergedAgent(typed.agents.quick, "config.agents.quick");
-
-  for (const role of SIMPLE_SUBAGENT_ROLES) {
-    ensureMergedAgent(typed.agents.subagents.simple[role], `config.agents.subagents.simple.${role}`);
-  }
-
-  for (const poolKey of POOL_KEYS) {
-    const pool = typed.agents.subagents.pools?.[poolKey];
-    if (!Array.isArray(pool)) {
-      throw new Error(`config.agents.subagents.pools.${poolKey} must be an array`);
-    }
-    pool.forEach((entry, i) => ensureMergedAgent(entry, `config.agents.subagents.pools.${poolKey}[${i}]`));
-  }
+  ensureMergedAgentProfile(typed.agents, "config.agents");
 
   if (parseDuration(typed.performance.commands.afterEdit) === null) {
     throw new Error("config.performance.commands.afterEdit must be a valid duration");
@@ -859,13 +921,17 @@ function dropRetiredWorkerLimits(config: Record<string, any>): void {
   }
   const agents = config.agents;
   if (!isObject(agents)) return;
-  const entries: unknown[] = [agents.main];
-  const subagents = isObject(agents.subagents) ? agents.subagents : {};
-  if (isObject(subagents.simple)) entries.push(...Object.values(subagents.simple));
-  if (isObject(subagents.pools)) {
-    for (const pool of Object.values(subagents.pools)) if (Array.isArray(pool)) entries.push(...pool);
+  const profiles: unknown[] = [agents, ...(isObject(agents.sets) ? Object.values(agents.sets) : [])];
+  for (const profile of profiles) {
+    if (!isObject(profile)) continue;
+    const entries: unknown[] = [profile.main, profile.quick];
+    const subagents = isObject(profile.subagents) ? profile.subagents : {};
+    if (isObject(subagents.simple)) entries.push(...Object.values(subagents.simple));
+    if (isObject(subagents.pools)) {
+      for (const pool of Object.values(subagents.pools)) if (Array.isArray(pool)) entries.push(...pool);
+    }
+    for (const entry of entries) if (isObject(entry)) delete entry.maxTurns;
   }
-  for (const entry of entries) if (isObject(entry)) delete entry.maxTurns;
 }
 
 function prepareLayer(raw: Record<string, any> | null, name: string): Record<string, any> | null {
@@ -880,6 +946,7 @@ function prepareLayer(raw: Record<string, any> | null, name: string): Record<str
 export function mergeConfigLayers(
   globalConfig: Record<string, any> | null,
   projectConfig: Record<string, any> | null,
+  options: { applyModelSet?: boolean } = {},
 ): NormalizedPiPiConfig {
   const log = getLogger();
   let merged = getDefaultConfig() as Record<string, any>;
@@ -889,6 +956,9 @@ export function mergeConfigLayers(
   }
   applyAtomicOverrides(merged, layers);
   completeProviderOrder(merged);
+  ensureMergedAgentProfile(merged.agents, "config.agents");
+  ensureMergedAgentProfile(merged.agents.sets.chinese, "config.agents.sets.chinese");
+  if (options.applyModelSet !== false) applyActiveModelSet(merged);
 
   validateMergedConfig(merged);
   const normalized = normalizeConfigDurations(merged as PiPiConfig);

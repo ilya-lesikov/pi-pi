@@ -96,13 +96,13 @@ describe("references and labels", () => {
 
   it("pauses nothing for a model no provider routes", () => {
     expect(pauseKeyForSpec("junk")).toBeNull();
-    expect(pauseKeyForSpec("zai/glm-5.3")).toBeNull();
-    expect(pauseKeyForSpec("github-copilot/glm-5.3")).toBe("copilot:github-copilot/glm-5.3");
+    expect(pauseKeyForSpec("zai/glm-5.3")).toBe("zai");
+    expect(pauseKeyForSpec("github-copilot/glm-5.3")).toBeNull();
   });
 
   it("describes models by vendor, slot and override", () => {
     expect(vendorOf("junk")).toBe("unknown");
-    expect(describeRef("zai/glm-5.3")).toMatchObject({ label: "glm-5.3", vendor: "zai", tier: "unknown" });
+    expect(describeRef("zai/glm-5.3")).toMatchObject({ label: "GLM Flagship", vendor: "zhipu", tier: "smart" });
     expect(describeSpec("junk")).toMatchObject({ label: "junk", family: null });
     expect(displayName(describeSpec(COPILOT))).toBe("Claude Opus");
     configure((c) => { c.models.claude.override = { provider: "zai", model: "glm-5.3" }; });
@@ -114,7 +114,7 @@ describe("references and labels", () => {
   it("finds the slot a concrete model re-resolves through", () => {
     expect(slotRefOfSpec("pp-flant-openai/gpt-6-sol-pro")).toBe("gpt/sol:pro");
     expect(slotRefOfSpec(COPILOT)).toBe("claude/opus");
-    expect(slotRefOfSpec("zai/glm-5.3")).toBeNull();
+    expect(slotRefOfSpec("zai/glm-5.3")).toBe("glm/flagship");
   });
 });
 

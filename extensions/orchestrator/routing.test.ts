@@ -18,6 +18,7 @@ import {
   resolveSpec,
   routePauseKey,
   setCatalog,
+  setOpenAiSubscriptionEligible,
   slotOfPoolToken,
   vendorOf,
 } from "./routing.js";
@@ -39,8 +40,19 @@ const CATALOG = [
   "pp-flant-openai/gpt-6-sol-pro",
   "pp-flant-openai/gpt-6-sol",
   "pp-flant-openai/z-ai/glm-5.3",
+  "pp-flant-openai/z-ai/glm-5.4-official",
+  "pp-flant-openai/z-ai/glm-5.3-flash-official",
+  "pp-flant-openai/kimi-k3",
+  "pp-flant-openai/kimi-k3.1-pro",
+  "pp-flant-openai/minimax-m3",
+  "pp-flant-openai/minimax-m4",
   "zai/glm-5.3",
   "zai/glm-5.3-flash",
+  "kimi-coding/k3",
+  "moonshotai/kimi-k3",
+  "moonshotai/kimi-k3.1",
+  "moonshotai-cn/kimi-k3",
+  "minimax/MiniMax-M3",
 ];
 
 function configure(mutate: (config: ReturnType<typeof getDefaultConfig>) => void = () => {}): void {
@@ -53,6 +65,7 @@ beforeEach(() => {
   clearPauses();
   forgetLastGood();
   setCatalog(CATALOG);
+  setOpenAiSubscriptionEligible(false);
   configure();
 });
 
@@ -64,9 +77,15 @@ describe("references", () => {
   it("parses slots, pro variants and raw pins", () => {
     expect(parseRef("claude/opus")).toEqual({ kind: "slot", family: "claude", slot: "opus", pro: false });
     expect(parseRef("gpt/astra:pro")).toEqual({ kind: "slot", family: "gpt", slot: "astra", pro: true });
+    expect(parseRef("glm/flagship")).toEqual({ kind: "slot", family: "glm", slot: "flagship", pro: false });
+    expect(parseRef("glm/flash")).toEqual({ kind: "slot", family: "glm", slot: "flash", pro: false });
+    expect(parseRef("kimi/flagship")).toEqual({ kind: "slot", family: "kimi", slot: "flagship", pro: false });
+    expect(parseRef("minimax/flagship")).toEqual({ kind: "slot", family: "minimax", slot: "flagship", pro: false });
+    expect(parseRef("minimax/MiniMax-M3")).toEqual({ kind: "pin", spec: "minimax/MiniMax-M3" });
     expect(parseRef("zai/glm-5.3")).toEqual({ kind: "pin", spec: "zai/glm-5.3" });
-    // Pro is a GPT effort mode; Claude has none, and a slot from the other family is no slot.
+    // Pro is a property of GPT slots, not a suffix every family treats as an effort mode.
     expect(parseRef("claude/opus:pro")).toBeNull();
+    expect(parseRef("kimi/flagship:pro")).toBeNull();
     expect(parseRef("claude/astra")).toBeNull();
     expect(parseRef("nonsense")).toBeNull();
   });
@@ -76,6 +95,30 @@ describe("slot resolution", () => {
   it("serves a slot from the first enabled provider in priority order that has it", () => {
     expect(resolveSpec("claude/opus")).toBe("pp-flant-anthropic-sub/sub/claude-opus-5-5");
     expect(resolveSpec("gpt/astra")).toBe("openai-codex/gpt-6-astra");
+  });
+
+  it("prefers pi's official Sign in with ChatGPT route when its OAuth catalog is present", () => {
+    setCatalog(["openai/gpt-6.2-astra", "openai-codex/gpt-6-astra"]);
+    setOpenAiSubscriptionEligible(true);
+    expect(resolveSpec("gpt/astra")).toBe("openai/gpt-6.2-astra");
+    expect(pauseKeyForSpec("openai/gpt-6.2-astra")).toBe("codex");
+  });
+
+  it("keeps explicit OpenAI API-key pins without adding them to the ChatGPT subscription route", () => {
+    setCatalog(["openai/gpt-6.2-astra", "openai-codex/gpt-6-astra"]);
+    setOpenAiSubscriptionEligible(false);
+    expect(resolveSpec("gpt/astra")).toBe("openai-codex/gpt-6-astra");
+    expect(resolveSpec("openai/gpt-6.2-astra")).toBe("openai/gpt-6.2-astra");
+    expect(pauseKeyForSpec("openai/gpt-6.2-astra")).toBe("codex:openai/gpt-6.2-astra");
+    expect(pauseKeyForSpec("openai-codex/gpt-6-astra")).toBe("codex");
+  });
+
+  it("allows exact pins from catalog providers whose name matches a family", () => {
+    setCatalog(["kimi/k3-custom", "glm/local:pro"]);
+    expect(parseRef("kimi/k3-custom")).toEqual({ kind: "pin", spec: "kimi/k3-custom" });
+    expect(resolveSpec("kimi/k3-custom")).toBe("kimi/k3-custom");
+    expect(parseRef("glm/local:pro")).toEqual({ kind: "pin", spec: "glm/local:pro" });
+    expect(resolveSpec("glm/local:pro")).toBe("glm/local:pro");
   });
 
   it("follows a reordered priority list", () => {
@@ -122,9 +165,83 @@ describe("slot resolution", () => {
     expect(resolution.steps.join("\n")).toMatch(/no claude-opus-9 model for Claude Opus/);
   });
 
+  it("routes the Chinese slots through native providers first and the gateway as fallback", () => {
+    expect(resolveSpec("glm/flagship")).toBe("zai/glm-5.3");
+    expect(resolveSpec("glm/flash")).toBe("zai/glm-5.3-flash");
+    expect(resolveSpec("kimi/flagship")).toBe("kimi-coding/k3");
+    expect(resolveSpec("minimax/flagship")).toBe("minimax/MiniMax-M3");
+    configure((c) => {
+      c.providers.zai.enabled = false;
+      c.providers["kimi-code"].enabled = false;
+      c.providers.moonshot.enabled = false;
+      c.providers.minimax.enabled = false;
+    });
+    expect(resolveSpec("glm/flagship")).toBe("pp-flant-openai/z-ai/glm-5.4-official");
+    expect(resolveSpec("kimi/flagship")).toBe("pp-flant-openai/kimi-k3.1-pro");
+    expect(resolveSpec("minimax/flagship")).toBe("pp-flant-openai/minimax-m4");
+  });
+
+  it("selects the configured Moonshot region instead of trying one key against both endpoints", () => {
+    configure((c) => {
+      c.providers["kimi-code"].enabled = false;
+      c.providers.moonshot.region = "global";
+    });
+    expect(resolveSpec("kimi/flagship")).toBe("moonshotai/kimi-k3.1");
+    configure((c) => {
+      c.providers["kimi-code"].enabled = false;
+      c.providers.moonshot.region = "cn";
+    });
+    expect(resolveSpec("kimi/flagship")).toBe("moonshotai-cn/kimi-k3");
+  });
+
+  it("treats Kimi Pro as the model identity and prefers the newest compatible version", () => {
+    configure((c) => { c.providers.order = ["llm-api"]; });
+    expect(resolveSpec("kimi/flagship")).toBe("pp-flant-openai/kimi-k3.1-pro");
+  });
+
+  it("round-trips menu-style family pins across native and namespaced gateway ids", () => {
+    configure((c) => {
+      c.models.glm.pins.flagship = "glm-5-3";
+      c.models.gpt.pins.sol = "gpt-6-sol";
+      c.providers.order = ["zai", "codex", "llm-api"];
+    });
+    expect(resolveSpec("glm/flagship")).toBe("zai/glm-5.3");
+    expect(resolveSpec("gpt/sol")).toBe("openai-codex/gpt-6-sol");
+  });
+
+  it("keeps Kimi Pro as part of a pinned model identity", () => {
+    configure((c) => {
+      c.models.kimi.pins.flagship = "kimi-k3.1-pro";
+      c.providers["kimi-code"].enabled = false;
+    });
+    expect(resolveSpec("kimi/flagship")).toBe("pp-flant-openai/kimi-k3.1-pro");
+  });
+
+  it("prefers an official gateway model when the family version ties", () => {
+    setCatalog(["pp-flant-openai/z-ai/glm-5.4", "pp-flant-openai/z-ai/glm-5.4-official"]);
+    configure((c) => { c.providers.order = ["llm-api"]; });
+    expect(resolveSpec("glm/flagship")).toBe("pp-flant-openai/z-ai/glm-5.4-official");
+  });
+
+  it("does not reuse a Moonshot last-good model from the other region", () => {
+    configure((c) => {
+      c.providers["kimi-code"].enabled = false;
+      c.providers["llm-api"].enabled = false;
+      c.providers.moonshot.region = "global";
+    });
+    expect(resolveSpec("kimi/flagship")).toBe("moonshotai/kimi-k3.1");
+    configure((c) => {
+      c.providers["kimi-code"].enabled = false;
+      c.providers["llm-api"].enabled = false;
+      c.providers.moonshot.region = "cn";
+    });
+    setCatalog(["moonshotai/kimi-k3.1"]);
+    expect(resolveSpec("kimi/flagship")).toBeNull();
+  });
+
   it("returns a raw pin as is, and nothing when it is not available", () => {
     expect(resolveRef("zai/glm-5.3")).toMatchObject({ spec: "zai/glm-5.3", via: "pin" });
-    expect(resolveRef("kimi-coding/kimi-k3").spec).toBeNull();
+    expect(resolveRef("kimi-coding/kimi-k9").spec).toBeNull();
   });
 });
 
@@ -140,13 +257,13 @@ describe("family override", () => {
     configure((c) => { c.models.claude.override = { provider: "kimi-coding", model: "kimi-k3" }; });
     const resolution = resolveRef("claude/opus");
     expect(resolution.spec).toBeNull();
-    expect(resolution.steps.join("\n")).toMatch(/no credentials for kimi-coding/);
+    expect(resolution.steps.join("\n")).toMatch(/kimi-coding does not serve this model/);
   });
 
   it("describes the slot with the override behind it", () => {
     configure((c) => { c.models.claude.override = { provider: "zai", model: "glm-5.3" }; });
     const description = describeRef("claude/opus");
-    expect(description).toMatchObject({ label: "Claude Opus", tier: "smart", vendor: "zai", overridden: true, spec: "zai/glm-5.3" });
+    expect(description).toMatchObject({ label: "Claude Opus", tier: "smart", vendor: "zhipu", overridden: true, spec: "zai/glm-5.3" });
     expect(displayName(description)).toBe("Claude Opus · override zai/glm-5.3");
     // The default model fills every slot; seen without a role, it is described by the strongest.
     expect(describeSpec("zai/glm-5.3").label).toBe("Claude Fable");
@@ -154,17 +271,33 @@ describe("family override", () => {
 });
 
 describe("vendors", () => {
-  it("knows Claude and GPT by id, others by namespace or a first-party provider", () => {
+  it("credits model makers through native and reseller providers", () => {
     expect(vendorOf("github-copilot/claude-opus-5")).toBe("anthropic");
     expect(vendorOf("pp-flant-openai/gpt-6-astra")).toBe("openai");
-    expect(vendorOf("pp-flant-openai/z-ai/glm-5.3")).toBe("z-ai");
-    expect(vendorOf("zai/glm-5.3")).toBe("zai");
-    expect(vendorOf("pp-flant-openai/kimi-k3")).toBe("unknown");
+    expect(vendorOf("pp-flant-openai/z-ai/glm-5.4-official")).toBe("zhipu");
+    expect(vendorOf("zai/glm-5.3")).toBe("zhipu");
+    expect(vendorOf("pp-flant-openai/kimi-k3.1-pro")).toBe("moonshot");
+    expect(vendorOf("kimi-coding/k3")).toBe("moonshot");
+    expect(vendorOf("pp-flant-openai/MiniMax-M4")).toBe("minimax");
+    expect(vendorOf("pp-flant-openai/deepseek-v4-pro")).toBe("deepseek");
+    expect(vendorOf("pp-flant-openai/qwen3.5-plus")).toBe("alibaba");
+    expect(vendorOf("pp-flant-openai/gemini-3.1-pro")).toBe("google");
+    expect(vendorOf("github-copilot/o3")).toBe("openai");
+    expect(vendorOf("github-copilot/claude-3.7-sonnet")).toBe("anthropic");
   });
 
-  it("refuses a refusal fallback that does not leave the vendor", () => {
+  it("walks refusal escapes forward through the active set without cycling", () => {
     expect(refusalFallbackSpec("pp-flant-anthropic-sub/sub/claude-opus-5-5")).toBe("openai-codex/gpt-6-sol");
     expect(refusalFallbackSpec("openai-codex/gpt-6-astra")).toBeNull();
+    configure((c) => { c.agents.set = "chinese"; });
+    expect(refusalFallbackSpec("zai/glm-5.3")).toBe("kimi-coding/k3");
+    expect(refusalFallbackSpec("kimi-coding/k3")).toBe("minimax/MiniMax-M3");
+    expect(refusalFallbackSpec("minimax/MiniMax-M3")).toBeNull();
+    configure((c) => {
+      c.agents.set = "chinese";
+      c.models.minimax.override = { provider: "zai", model: "glm-5.3-flash" };
+    });
+    expect(refusalFallbackSpec("zai/glm-5.3-flash")).toBeNull();
   });
 });
 
@@ -175,7 +308,9 @@ describe("pauses", () => {
     expect(pauseKeyForSpec("openai-codex/gpt-6-sol")).toBe("codex");
     expect(pauseKeyForSpec("github-copilot/claude-opus-5")).toBe("copilot:claude/opus");
     expect(pauseKeyForSpec("pp-flant-openai/gpt-6-astra-pro")).toBe("llm-api:gpt/astra");
-    expect(pauseKeyForSpec("zai/glm-5.3")).toBeNull();
+    expect(pauseKeyForSpec("zai/glm-5.3")).toBe("zai");
+    expect(pauseKeyForSpec("kimi-coding/k3")).toBe("kimi-code");
+    expect(pauseKeyForSpec("minimax/MiniMax-M3")).toBe("minimax");
   });
 
   it("routes around a paused provider and comes back when it expires", () => {
@@ -239,6 +374,9 @@ describe("pool names", () => {
     expect(slotOfPoolToken("claude-fable")).toBe("claude/fable");
     expect(slotOfPoolToken("claude-fable-5-1")).toBe("claude/fable");
     expect(slotOfPoolToken("gpt-6-astra-pro")).toBe("gpt/astra:pro");
+    expect(slotOfPoolToken("glm-flagship")).toBe("glm/flagship");
+    expect(slotOfPoolToken("kimi-flagship")).toBe("kimi/flagship");
+    expect(slotOfPoolToken("minimax-flagship")).toBe("minimax/flagship");
     expect(slotOfPoolToken("pp-flant-anthropic-sub-sub-claude-fable-5-1")).toBe("claude/fable");
   });
 });

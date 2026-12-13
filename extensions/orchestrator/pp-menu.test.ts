@@ -70,6 +70,7 @@ describe("/pp session control panel", () => {
   beforeEach(() => {
     cwd = mkdtempSync(join(tmpdir(), "pp-menu-"));
     askUser.mockReset();
+    updateFlantInfra.mockClear();
   });
 
   afterEach(() => {
@@ -248,13 +249,119 @@ describe("/pp session control panel", () => {
     const orchestrator = makeOrchestrator(cwd);
     const { showPpMenu } = await import("./pp-menu.js");
     await showPpMenu(orchestrator, { model: null, sessionManager: {}, ui: {} });
-    const order = ["codex", "claude-sub", "copilot", "llm-api"];
+    const order = ["codex", "claude-sub", "copilot", "zai", "kimi-code", "moonshot", "minimax", "llm-api"];
     expect(readProjectConfig(cwd).providers.order).toEqual(order);
     expect(orchestrator.config.providers.order).toEqual(order);
     // The new priority is listed when the provider list is shown again.
     const relisted = askUser.mock.calls[6][1].options.map((option: any) => option.title);
     expect(relisted[0]).toMatch(/^1 {2}ChatGPT subscription/);
     expect(relisted[1]).toMatch(/^2 {2}Claude subscription/);
+  });
+
+  it("switches model sets manually and persists the selection", async () => {
+    select("Settings");
+    select("Models");
+    select("Model set: Western");
+    select("Chinese");
+    select("Set for project");
+    select("Back");
+    select("Back");
+    select("Back");
+    select("Close");
+    const orchestrator = makeOrchestrator(cwd);
+    const { showPpMenu } = await import("./pp-menu.js");
+    await showPpMenu(orchestrator, { model: null, sessionManager: {}, ui: {} });
+    expect(readProjectConfig(cwd).agents.set).toBe("chinese");
+    expect(orchestrator.config.agents.set).toBe("chinese");
+    expect(orchestrator.config.agents.main.model).toBe("glm/flagship");
+    expect(orchestrator.config.agents.subagents.pools.reviewers.map((entry) => entry.model)).toEqual(["kimi/flagship", "minimax/flagship"]);
+  });
+
+  it("refreshes provider registrations when a set changes only worker pins", async () => {
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    mkdirSync(join(cwd, ".pp"), { recursive: true });
+    writeFileSync(join(cwd, ".pp", "config.json"), JSON.stringify({
+      agents: {
+        set: "western",
+        sets: { chinese: {
+          main: { model: "claude/opus", thinking: "high" },
+          subagents: { simple: { task: { model: "pp-claude-sub/claude-opus-5-5" } } },
+        } },
+      },
+    }), "utf-8");
+    select("Settings");
+    select("Models");
+    select("Model set: Western");
+    select("Chinese");
+    select("Set for project");
+    select("Back");
+    select("Back");
+    select("Back");
+    select("Close");
+    const orchestrator = makeOrchestrator(cwd);
+    orchestrator.config = normalizeConfigDurations((await import("./config.js")).loadConfig(cwd));
+    const { showPpMenu } = await import("./pp-menu.js");
+    await showPpMenu(orchestrator, { model: null, sessionManager: {}, ui: {} });
+    await vi.waitFor(() => expect(updateFlantInfra).toHaveBeenCalled());
+    const lastCall = (updateFlantInfra.mock.calls as any[][]).at(-1);
+    expect(lastCall?.[1]?.pinnedSpecs).toContain("pp-claude-sub/claude-opus-5-5");
+    expect(orchestrator.config.agents.main).toEqual({ model: "claude/opus", thinking: "high" });
+  });
+
+  it("saves a global Western edit even when the global layer selects Chinese", async () => {
+    const { writeFileSync, mkdirSync, rmSync } = await import("node:fs");
+    const globalPath = join(process.env.PI_CODING_AGENT_DIR!, "extensions", "pp", "config.json");
+    mkdirSync(join(process.env.PI_CODING_AGENT_DIR!, "extensions", "pp"), { recursive: true });
+    mkdirSync(join(cwd, ".pp"), { recursive: true });
+    writeFileSync(globalPath, JSON.stringify({ agents: { set: "chinese" } }), "utf-8");
+    writeFileSync(join(cwd, ".pp", "config.json"), JSON.stringify({ agents: { set: "western" } }), "utf-8");
+    try {
+      select("Settings");
+      select("Agents");
+      select("Main");
+      select("Model: Claude Opus");
+      select("GLM Flagship");
+      select("Set globally");
+      select("Back");
+      select("Back");
+      select("Back");
+      select("Close");
+      const orchestrator = makeOrchestrator(cwd);
+      orchestrator.config = normalizeConfigDurations((await import("./config.js")).loadConfig(cwd));
+      const { showPpMenu } = await import("./pp-menu.js");
+      await showPpMenu(orchestrator, { model: null, sessionManager: {}, ui: {} });
+      const written = JSON.parse(readFileSync(globalPath, "utf-8"));
+      expect(written.agents.set).toBe("chinese");
+      expect(written.agents.main.model).toBe("glm/flagship");
+      expect(orchestrator.config.agents.set).toBe("western");
+      expect(orchestrator.config.agents.main.model).toBe("glm/flagship");
+    } finally {
+      rmSync(globalPath, { force: true });
+    }
+  });
+
+  it("writes agent customizations into the active model set", async () => {
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    mkdirSync(join(cwd, ".pp"), { recursive: true });
+    writeFileSync(join(cwd, ".pp", "config.json"), JSON.stringify({ agents: { set: "chinese" } }), "utf-8");
+    select("Settings");
+    select("Agents");
+    select("Main");
+    select("Thinking: High");
+    select("Extra High");
+    select("Set for project");
+    select("Back");
+    select("Back");
+    select("Back");
+    select("Close");
+    const orchestrator = makeOrchestrator(cwd);
+    orchestrator.config = normalizeConfigDurations((await import("./config.js")).loadConfig(cwd));
+    const { showPpMenu } = await import("./pp-menu.js");
+    await showPpMenu(orchestrator, { model: null, sessionManager: {}, ui: {} });
+    const written = readProjectConfig(cwd);
+    expect(written.agents.main).toBeUndefined();
+    expect(written.agents.sets.chinese.main.thinking).toBe("xhigh");
+    expect(orchestrator.config.agents.main).toEqual({ model: "glm/flagship", thinking: "xhigh" });
   });
 
   it("writes a family override picked from a credentialed provider's models", async () => {
@@ -282,7 +389,7 @@ describe("/pp session control panel", () => {
     // Only providers with models in the catalog are offered.
     const providers = askUser.mock.calls[4][1].options.map((option: any) => option.title);
     expect(providers).toContain("zai");
-    expect(providers).toContain("ChatGPT subscription (openai-codex)");
+    expect(providers).toContain("ChatGPT subscription (Codex) (openai-codex)");
   });
 
   it("prints the status instead of a menu without a UI", async () => {

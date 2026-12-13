@@ -85,9 +85,9 @@ describe("rate-limit fallback — edges", () => {
 
   it("ignores a model no provider routes, a worker without a model, and an already paused key", async () => {
     const orchestrator = makeOrchestrator();
-    await handleMainRateLimit(orchestrator, ctxOn("zai/glm-5.3"), "zai/glm-5.3");
+    await handleMainRateLimit(orchestrator, ctxOn("github-copilot/glm-5.3"), "github-copilot/glm-5.3");
     await handleSubagentRateLimit(orchestrator, ctxOn(SUB), undefined);
-    await handleSubagentRateLimit(orchestrator, ctxOn(SUB), "zai/glm-5.3");
+    await handleSubagentRateLimit(orchestrator, ctxOn(SUB), "github-copilot/glm-5.3");
     expect(listPauses()).toEqual([]);
     pause("claude-sub", null, "earlier");
     const ctx = ctxOn(SUB);

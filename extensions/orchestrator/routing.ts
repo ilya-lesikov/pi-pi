@@ -1,14 +1,30 @@
-import type { ClaudeSubRoute, FamilyName, ModelsConfig, ProviderName, ProvidersConfig, SlotName } from "./config.js";
+import type { ClaudeSubRoute, ModelsConfig, ProvidersConfig } from "./config.js";
 import { compareModelVersion } from "./model-version.js";
 import { getLogger } from "./log.js";
+import {
+  canonicalSlotVersion,
+  DEFAULT_PROVIDER_ORDER,
+  FAMILIES,
+  FAMILY_DEFINITIONS,
+  FAMILY_LABEL,
+  PROVIDER_DEFINITIONS,
+  PROVIDER_LABEL,
+  PROVIDER_NAMES,
+  SLOTS,
+  slotDefinition,
+  slotOfModelId as registeredSlotOfModelId,
+  slotsOf,
+  type FamilyName,
+  type ModelSetName,
+  type ProviderName,
+  type SlotDefinition,
+  type SlotName,
+  type Tier,
+} from "./model-registry.js";
 
-export type { ClaudeSubRoute, FamilyName, ProviderName, SlotName };
-export type Tier = "stupid" | "regular" | "smart" | "xsmart";
-
-export const FAMILIES: readonly FamilyName[] = ["claude", "gpt"];
-export const PROVIDER_NAMES: readonly ProviderName[] = ["claude-sub", "codex", "copilot", "llm-api"];
+export type { ClaudeSubRoute, FamilyName, ProviderName, SlotName, Tier };
+export { DEFAULT_PROVIDER_ORDER, FAMILIES, FAMILY_LABEL, PROVIDER_LABEL, PROVIDER_NAMES, SLOTS, slotDefinition, slotsOf };
 export const CLAUDE_SUB_ROUTES: readonly ClaudeSubRoute[] = ["direct", "llm-api"];
-export const DEFAULT_PROVIDER_ORDER: readonly ProviderName[] = ["claude-sub", "codex", "copilot", "llm-api"];
 // The gateway route first: it is the path every existing setup already runs on,
 // and a machine without the gateway key simply has no models there, so
 // resolution reaches the direct route on its own.
@@ -21,47 +37,12 @@ export const LLM_API_PROVIDER = "pp-flant-openai";
 export const CODEX_PROVIDER = "openai-codex";
 export const COPILOT_PROVIDER = "github-copilot";
 
-export interface SlotDefinition {
-  family: FamilyName;
-  slot: SlotName;
-  tier: Tier;
-  label: string;
-  pattern: RegExp;
-}
-
-function claudeSlot(slot: SlotName, tier: Tier, name: string): SlotDefinition {
-  return { family: "claude", slot, tier, label: `Claude ${name}`, pattern: new RegExp(`^claude-${slot}-[0-9][a-z0-9.-]*$`) };
-}
-
-function gptSlot(slot: SlotName, tier: Tier, name: string): SlotDefinition {
-  return { family: "gpt", slot, tier, label: `GPT ${name}`, pattern: new RegExp(`^gpt-[0-9.]+-${slot}(?:-pro)?$`) };
-}
-
-export const SLOTS: readonly SlotDefinition[] = [
-  claudeSlot("haiku", "stupid", "Haiku"),
-  claudeSlot("sonnet", "regular", "Sonnet"),
-  claudeSlot("opus", "smart", "Opus"),
-  claudeSlot("fable", "xsmart", "Fable"),
-  gptSlot("luna", "stupid", "Luna"),
-  gptSlot("terra", "regular", "Terra"),
-  gptSlot("sol", "smart", "Sol"),
-  gptSlot("astra", "xsmart", "Astra"),
-];
-
-export const FAMILY_LABEL: Record<FamilyName, string> = { claude: "Claude", gpt: "GPT" };
-
-export const PROVIDER_LABEL: Record<ProviderName, string> = {
-  "claude-sub": "Claude subscription",
-  codex: "ChatGPT subscription",
-  copilot: "GitHub Copilot",
-  "llm-api": "LLM API",
-};
-
 const CONCRETE_PROVIDER_LABEL: Record<string, string> = {
   [DIRECT_SUB_PROVIDER]: "Claude subscription (direct)",
   [GATEWAY_SUB_PROVIDER]: "Claude subscription (via LLM API)",
   [LLM_API_PROVIDER]: "LLM API",
-  [CODEX_PROVIDER]: "ChatGPT subscription",
+  openai: "ChatGPT subscription (Sign in with ChatGPT)",
+  [CODEX_PROVIDER]: "ChatGPT subscription (Codex)",
   [COPILOT_PROVIDER]: "GitHub Copilot",
 };
 
@@ -69,32 +50,12 @@ const CONCRETE_PROVIDER_LABEL: Record<string, string> = {
 // who made the model behind it.
 const AGGREGATORS = new Set([LLM_API_PROVIDER, COPILOT_PROVIDER, "openrouter", "vercel-ai-gateway"]);
 
-export function slotsOf(family: FamilyName): SlotDefinition[] {
-  return SLOTS.filter((s) => s.family === family);
-}
-
-export function slotDefinition(family: FamilyName, slot: SlotName): SlotDefinition | undefined {
-  return SLOTS.find((s) => s.family === family && s.slot === slot);
-}
-
 export function concreteProviderLabel(provider: string): string {
   return CONCRETE_PROVIDER_LABEL[provider] ?? provider;
 }
 
 export function logicalProviderOf(concrete: string): ProviderName | null {
-  switch (concrete) {
-    case DIRECT_SUB_PROVIDER:
-    case GATEWAY_SUB_PROVIDER:
-      return "claude-sub";
-    case CODEX_PROVIDER:
-      return "codex";
-    case COPILOT_PROVIDER:
-      return "copilot";
-    case LLM_API_PROVIDER:
-      return "llm-api";
-    default:
-      return null;
-  }
+  return PROVIDER_NAMES.find((provider) => PROVIDER_DEFINITIONS[provider].concrete.includes(concrete)) ?? null;
 }
 
 export function routeOfConcrete(concrete: string): ClaudeSubRoute | null {
@@ -103,9 +64,14 @@ export function routeOfConcrete(concrete: string): ClaudeSubRoute | null {
   return null;
 }
 
-/** A subscription's quota is the whole account's; the other providers limit per model. */
+/** Whether a provider shares one quota across every model it serves. */
 export function isAccountScoped(provider: ProviderName): boolean {
-  return provider === "claude-sub" || provider === "codex";
+  return PROVIDER_DEFINITIONS[provider].accountScoped;
+}
+
+function providerServesFamily(provider: ProviderName, family: FamilyName): boolean {
+  const families = PROVIDER_DEFINITIONS[provider].families;
+  return families === "all" || families.includes(family);
 }
 
 export function splitSpec(spec: string): { provider: string; id: string } | null {
@@ -118,34 +84,28 @@ export function bareModelId(id: string): string {
   return id.startsWith(GATEWAY_SUB_MODEL_PREFIX) ? id.slice(GATEWAY_SUB_MODEL_PREFIX.length) : id;
 }
 
-// Catalogs spell one version differently (`claude-fable-5.1` on Copilot,
-// `claude-fable-5-1` everywhere else).
-function normalizeVersion(id: string): string {
-  return bareModelId(id).toLowerCase().replace(/\./g, "-");
-}
-
-function stripPro(id: string): string {
-  return id.replace(/-pro$/, "");
-}
-
 // ── References ───────────────────────────────────────────────────────────────
 
 export type ModelRef =
   | { kind: "slot"; family: FamilyName; slot: SlotName; pro: boolean }
   | { kind: "pin"; spec: string };
 
-const SLOT_REF = /^(claude|gpt)\/(haiku|sonnet|opus|fable|luna|terra|sol|astra)(:pro)?$/;
-
 export function parseRef(ref: string): ModelRef | null {
-  const match = SLOT_REF.exec(ref.trim());
-  if (match) {
-    const family = match[1] as FamilyName;
-    const slot = match[2] as SlotName;
-    if (!slotDefinition(family, slot)) return null;
-    if (match[3] && family !== "gpt") return null;
-    return { kind: "slot", family, slot, pro: !!match[3] };
+  const trimmed = ref.trim();
+  const slash = trimmed.indexOf("/");
+  if (slash > 0) {
+    const family = trimmed.slice(0, slash) as FamilyName;
+    const rawSlot = trimmed.slice(slash + 1);
+    const pro = rawSlot.endsWith(":pro");
+    const slot = (pro ? rawSlot.slice(0, -4) : rawSlot) as SlotName;
+    const knownFamily = FAMILIES.includes(family);
+    const definition = knownFamily ? slotDefinition(family, slot) : undefined;
+    if (definition && (!pro || definition.proVariant)) return { kind: "slot", family, slot, pro };
+    const isConcreteProvider = PROVIDER_NAMES.some((provider) => PROVIDER_DEFINITIONS[provider].concrete.includes(family))
+      || catalogByProvider.has(family);
+    if (knownFamily && (!isConcreteProvider || (pro && !catalog.has(trimmed)))) return null;
   }
-  return splitSpec(ref.trim()) ? { kind: "pin", spec: ref.trim() } : null;
+  return splitSpec(trimmed) ? { kind: "pin", spec: trimmed } : null;
 }
 
 export function formatSlotRef(family: FamilyName, slot: SlotName, pro = false): string {
@@ -188,6 +148,7 @@ export function refLabel(ref: string): string {
 interface RoutingState {
   providers: ProvidersConfig;
   models: ModelsConfig;
+  modelSet: ModelSetName;
 }
 
 let state: RoutingState = {
@@ -196,25 +157,42 @@ let state: RoutingState = {
     "claude-sub": { enabled: true, route: [...DEFAULT_CLAUDE_SUB_ROUTE] },
     codex: { enabled: true },
     copilot: { enabled: true },
+    zai: { enabled: true },
+    "kimi-code": { enabled: true },
+    moonshot: { enabled: true, region: "global" },
+    minimax: { enabled: true },
     "llm-api": { enabled: true, autoUpdate: true, cacheTTLDays: 3 },
     fallback: { auto: true, retryAfterMinutes: 10 },
   },
   models: {
     claude: { override: null, pins: {} },
     gpt: { override: null, pins: {} },
+    glm: { override: null, pins: {} },
+    kimi: { override: null, pins: {} },
+    minimax: { override: null, pins: {} },
   },
+  modelSet: "western",
 };
 
 const catalog = new Set<string>();
 const catalogByProvider = new Map<string, string[]>();
 const lastGood = new Map<string, string>();
+let openAiSubscriptionEligible = false;
 
-export function configureRouting(config: { providers: ProvidersConfig; models: ModelsConfig }): void {
-  state = { providers: structuredClone(config.providers), models: structuredClone(config.models) };
+export function configureRouting(config: { providers: ProvidersConfig; models: ModelsConfig; agents?: { set?: ModelSetName } }): void {
+  state = {
+    providers: structuredClone(config.providers),
+    models: structuredClone(config.models),
+    modelSet: config.agents?.set ?? "western",
+  };
 }
 
 export function routingConfig(): RoutingState {
   return state;
+}
+
+export function setOpenAiSubscriptionEligible(eligible: boolean): void {
+  openAiSubscriptionEligible = eligible;
 }
 
 /** Replace the catalog with every `provider/id` the host currently has credentials for. */
@@ -334,8 +312,10 @@ export function pauseKeyForSpec(spec: string): string | null {
   if (!parts) return null;
   const provider = logicalProviderOf(parts.provider);
   if (!provider) return null;
-  if (isAccountScoped(provider)) return provider;
   const slot = slotOfModelId(parts.id);
+  if (slot && !providerServesFamily(provider, slot.family)) return null;
+  if (parts.provider === "openai" && !openAiSubscriptionEligible) return `${provider}:${spec}`;
+  if (isAccountScoped(provider)) return provider;
   return slot ? slotPauseKey(provider, slot.family, slot.slot) : `${provider}:${spec}`;
 }
 
@@ -384,28 +364,44 @@ function concreteProvidersOf(provider: ProviderName, steps: string[]): string[] 
       return out;
     }
     case "codex":
-      return [CODEX_PROVIDER];
+      return PROVIDER_DEFINITIONS.codex.concrete.filter((concrete) => concrete !== "openai" || openAiSubscriptionEligible);
     case "copilot":
       return [COPILOT_PROVIDER];
+    case "moonshot":
+      return [state.providers.moonshot.region === "cn" ? "moonshotai-cn" : "moonshotai"];
     case "llm-api":
       return [LLM_API_PROVIDER];
+    default:
+      return [...PROVIDER_DEFINITIONS[provider].concrete];
   }
 }
 
-function pickLatest(ids: string[]): string | null {
-  return ids.slice().sort((a, b) => compareModelVersion(bareModelId(b), bareModelId(a)))[0] ?? null;
+function pickLatest(ids: string[], definition: SlotDefinition): string | null {
+  return ids.slice().sort((a, b) => {
+    const version = compareModelVersion(
+      canonicalSlotVersion(definition, bareModelId(b)),
+      canonicalSlotVersion(definition, bareModelId(a)),
+    );
+    if (version !== 0) return version;
+    const official = Number(/-official$/i.test(b)) - Number(/-official$/i.test(a));
+    return official !== 0 ? official : b.localeCompare(a);
+  })[0] ?? null;
 }
 
-function pickSlotModel(candidates: string[], pro: boolean): { id: string; proFallback: boolean } | null {
+function pickSlotModel(candidates: string[], definition: SlotDefinition, pro: boolean): { id: string; proFallback: boolean } | null {
+  if (!definition.proVariant) {
+    const chosen = pickLatest(candidates, definition);
+    return chosen ? { id: chosen, proFallback: false } : null;
+  }
   const pros = candidates.filter((id) => id.endsWith("-pro"));
   const bases = candidates.filter((id) => !id.endsWith("-pro"));
   if (pro) {
-    const chosen = pickLatest(pros);
+    const chosen = pickLatest(pros, definition);
     if (chosen) return { id: chosen, proFallback: false };
-    const base = pickLatest(bases);
+    const base = pickLatest(bases, definition);
     return base ? { id: base, proFallback: true } : null;
   }
-  const chosen = pickLatest(bases);
+  const chosen = pickLatest(bases, definition);
   return chosen ? { id: chosen, proFallback: false } : null;
 }
 
@@ -430,11 +426,15 @@ function resolveSlot(family: FamilyName, slot: SlotName, pro: boolean, steps: st
   }
   const def = slotDefinition(family, slot)!;
   const pin = state.models[family]?.pins?.[slot];
-  const wanted = pin ? normalizeVersion(stripPro(pin)) : null;
+  const wanted = pin ? canonicalSlotVersion(def, bareModelId(pin)) : null;
   for (const provider of state.providers.order) {
     const label = PROVIDER_LABEL[provider];
     if (!state.providers[provider]?.enabled) {
       steps.push(`✗ ${label}: disabled`);
+      continue;
+    }
+    if (!providerServesFamily(provider, family)) {
+      steps.push(`✗ ${label}: does not serve ${FAMILY_LABEL[family]}`);
       continue;
     }
     const paused = getPause(provider) ?? getPause(slotPauseKey(provider, family, slot));
@@ -448,8 +448,8 @@ function resolveSlot(family: FamilyName, slot: SlotName, pro: boolean, steps: st
       if (!ids) continue;
       credentialed = true;
       const candidates = ids.filter((id) => def.pattern.test(bareModelId(id))
-        && (!wanted || normalizeVersion(stripPro(id)) === wanted));
-      const chosen = pickSlotModel(candidates, pro);
+        && (!wanted || canonicalSlotVersion(def, bareModelId(id)) === wanted));
+      const chosen = pickSlotModel(candidates, def, pro);
       if (!chosen) continue;
       const spec = `${concrete}/${chosen.id}`;
       steps.push(`✓ ${label} → ${spec}${chosen.proFallback ? " (no pro variant here; base model used)" : ""}`);
@@ -475,15 +475,13 @@ function lastGoodUsable(spec: string, family: FamilyName, slot: SlotName, pro: b
   const owner = slotOfModelId(parts.id);
   if (!owner || owner.family !== family || owner.slot !== slot || (owner.pro && !pro)) return false;
   const pin = state.models[family]?.pins?.[slot];
-  if (pin && normalizeVersion(stripPro(pin)) !== normalizeVersion(stripPro(parts.id))) return false;
+  const definition = slotDefinition(family, slot)!;
+  if (pin && canonicalSlotVersion(definition, bareModelId(pin)) !== canonicalSlotVersion(definition, bareModelId(parts.id))) return false;
   const key = pauseKeyForSpec(spec);
   if (key && isPaused(key)) return false;
   const provider = logicalProviderOf(parts.provider);
-  if (!provider || !state.providers[provider]?.enabled) return false;
-  if (provider === "claude-sub") {
-    const route = routeOfConcrete(parts.provider);
-    if (!route || !state.providers["claude-sub"].route.includes(route) || isPaused(routePauseKey(route))) return false;
-  }
+  if (!provider || !state.providers[provider]?.enabled || !providerServesFamily(provider, family)) return false;
+  if (!concreteProvidersOf(provider, []).includes(parts.provider)) return false;
   return true;
 }
 
@@ -522,8 +520,10 @@ export function forgetLastGood(): void {
 
 export function slotOfModelId(id: string): { family: FamilyName; slot: SlotName; pro: boolean } | null {
   const bare = bareModelId(id);
-  const def = SLOTS.find((s) => s.pattern.test(bare));
-  return def ? { family: def.family, slot: def.slot, pro: def.family === "gpt" && bare.endsWith("-pro") } : null;
+  const match = registeredSlotOfModelId(bare);
+  if (!match) return null;
+  const { definition } = match;
+  return { family: definition.family, slot: definition.slot, pro: !!definition.proVariant && bare.endsWith("-pro") };
 }
 
 /**
@@ -535,10 +535,25 @@ export function vendorOf(spec: string): string {
   const parts = splitSpec(spec);
   if (!parts) return "unknown";
   const bare = bareModelId(parts.id).toLowerCase();
-  if (bare.startsWith("claude-")) return "anthropic";
-  if (/^(gpt-|o\d)/.test(bare)) return "openai";
+  const slot = slotOfModelId(bare);
+  if (slot) return FAMILY_DEFINITIONS[slot.family].vendor;
+  const model = bare.includes("/") ? bare.slice(bare.lastIndexOf("/") + 1) : bare;
+  if (/^claude-/.test(model)) return "anthropic";
+  if (/^(?:gpt-|o\d)/.test(model)) return "openai";
+  if (/^deepseek[-/]/.test(model)) return "deepseek";
+  if (/^qwen/.test(model)) return "alibaba";
+  if (/^gemini/.test(model)) return "google";
+  if (/^grok/.test(model)) return "xai";
   const namespace = bare.indexOf("/");
-  if (namespace > 0) return bare.slice(0, namespace);
+  if (namespace > 0) {
+    const prefix = bare.slice(0, namespace);
+    if (prefix === "z-ai" || prefix === "zai") return "zhipu";
+    return prefix;
+  }
+  const logical = logicalProviderOf(parts.provider);
+  if (logical === "zai") return "zhipu";
+  if (logical === "kimi-code" || logical === "moonshot") return "moonshot";
+  if (logical === "minimax") return "minimax";
   return AGGREGATORS.has(parts.provider) ? "unknown" : parts.provider;
 }
 
@@ -562,7 +577,7 @@ function describeSlot(family: FamilyName, slot: SlotName, pro: boolean, spec: st
     family,
     slot,
     tier: def.tier,
-    vendor: spec ? vendorOf(spec) : family === "claude" ? "anthropic" : "openai",
+    vendor: spec ? vendorOf(spec) : FAMILY_DEFINITIONS[family].vendor,
     spec,
     overridden,
   };
@@ -615,17 +630,22 @@ export function slotRefOfSpec(spec: string): string | null {
   return formatSlotRef(description.family, description.slot, pro);
 }
 
-/**
- * Where a request the model refused for its content can be sent instead. The
- * refusal comes from a vendor-wide classifier, so the escape has to leave the
- * vendor; GPT Sol Pro is the strongest non-Claude model main-line work uses.
- */
+/** The first available strong model in the active set made by another vendor. */
 export function refusalFallbackSpec(currentSpec: string): string | null {
-  const spec = resolveSpec(formatSlotRef("gpt", "sol", true));
-  if (!spec || spec === currentSpec) return null;
-  const vendor = vendorOf(spec);
-  if (vendor === "unknown" || vendor === vendorOf(currentSpec)) return null;
-  return spec;
+  const refs = state.modelSet === "chinese"
+    ? ["glm/flagship", "kimi/flagship", "minimax/flagship"]
+    : ["claude/opus", "gpt/sol:pro"];
+  const currentVendor = vendorOf(currentSpec);
+  const resolved = refs.map((ref) => resolveSpec(ref));
+  const currentIndex = resolved.reduce((last, spec, index) => (
+    spec === currentSpec || (!!spec && vendorOf(spec) === currentVendor) ? index : last
+  ), -1);
+  for (const spec of resolved.slice(Math.max(0, currentIndex + 1))) {
+    if (!spec || spec === currentSpec) continue;
+    const vendor = vendorOf(spec);
+    if (vendor !== "unknown" && vendor !== currentVendor) return spec;
+  }
+  return null;
 }
 
 /** Stable subagent-name token: the slot, never the provider or version that moves under it. */
@@ -638,8 +658,11 @@ export function poolToken(ref: string): string {
 
 /** The slot an older build's pool-name token referred to (`claude-fable-5-1`, `gpt-6-astra-pro`). */
 export function slotOfPoolToken(token: string): string | null {
-  const exact = /^(claude|gpt)-(haiku|sonnet|opus|fable|luna|terra|sol|astra)(-pro)?$/.exec(token);
-  if (exact) return formatSlotRef(exact[1] as FamilyName, exact[2] as SlotName, !!exact[3] && exact[1] === "gpt");
+  for (const definition of SLOTS) {
+    const base = `${definition.family}-${definition.slot}`;
+    if (token === base) return formatSlotRef(definition.family, definition.slot);
+    if (definition.proVariant && token === `${base}-pro`) return formatSlotRef(definition.family, definition.slot, true);
+  }
   let candidate = token;
   for (const prefix of [DIRECT_SUB_PROVIDER, GATEWAY_SUB_PROVIDER, LLM_API_PROVIDER, CODEX_PROVIDER, COPILOT_PROVIDER, "pp-flant-anthropic", "anthropic", "openai"]) {
     if (candidate.startsWith(`${prefix}-`)) candidate = candidate.slice(prefix.length + 1);

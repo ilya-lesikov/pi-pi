@@ -527,7 +527,7 @@ describe("/pp › Settings › Providers", () => {
   it("updates the LLM API model list on demand and sets its cache period", async () => {
     updateFlantInfra.mockResolvedValueOnce({ ok: true, models: ["a", "b"] });
     script(
-      "Settings", "Providers", /^4 {2}LLM API/,
+      "Settings", "Providers", /^8 {2}LLM API/,
       "Update now",
       /^Cache period:/, "7 days", "Set for project",
       "Back", "Back", "Back", "Close",

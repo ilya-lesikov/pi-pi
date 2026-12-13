@@ -1,5 +1,5 @@
 import type { Orchestrator } from "./orchestrator.js";
-import { CODEX_PROVIDER, forceRefreshCodexOAuthToken, isClaudeSubInUse, loadRoutingSettings, probeSubscriptionCleared, reviveSubscriptionCredential } from "./flant-infra.js";
+import { CODEX_PROVIDER, OPENAI_OAUTH_PROVIDER, forceRefreshCodexOAuthToken, isClaudeSubInUse, loadRoutingSettings, probeSubscriptionCleared, reviveSubscriptionCredential } from "./flant-infra.js";
 import { LLM_API_PROVIDER, clearPauses, describePauseKey, isSlotRef, pinnedRoleSpecs, getPause, isPaused, nextPauseMs, pause, pauseKeyForSpec, refusalFallbackSpec, resolveSpec, routeOfConcrete, routePauseKey, splitSpec, unpause, slotRefOfSpec, type Pause } from "./routing.js";
 import { isSubscriptionRouted } from "./usage-tracker.js";
 import { getLogger } from "./log.js";
@@ -30,8 +30,10 @@ export function isAuthError(message?: string): boolean {
  * before its stored expiry, and pi's openai-codex provider words that in its
  * own sentences rather than a status, so none of it reads as a 401 here.
  */
-export function isCodexCredentialRejection(spec: string | undefined, message?: string): boolean {
-  return typeof spec === "string" && spec.startsWith(`${CODEX_PROVIDER}/`) && typeof message === "string"
+export function isCodexCredentialRejection(spec: string | undefined, message?: string, openAiUsesOAuth = true): boolean {
+  const provider = typeof spec === "string" ? splitSpec(spec)?.provider : undefined;
+  const chatGptRoute = provider === CODEX_PROVIDER || (provider === OPENAI_OAUTH_PROVIDER && openAiUsesOAuth);
+  return chatGptRoute && typeof message === "string"
     && /authentication token (?:has )?expired|token[_ ]expired|invalidated oauth token|refresh_token_(?:reused|invalidated|expired)|\b401\b|unauthorized/i.test(message);
 }
 
@@ -40,8 +42,9 @@ export function isCodexCredentialRejection(spec: string | undefined, message?: s
  * Returns whether it was renewed; when it could not be, the user is told to
  * log in again, since every request on it fails until they do.
  */
-export async function recoverCodexCredential(ctx: any, failedAt?: number): Promise<boolean> {
-  const result = await forceRefreshCodexOAuthToken(failedAt);
+export async function recoverCodexCredential(ctx: any, failedAt?: number, spec?: string): Promise<boolean> {
+  const provider = spec ? splitSpec(spec)?.provider : undefined;
+  const result = await forceRefreshCodexOAuthToken(failedAt, provider);
   if (result.status === "rotated") return true;
   if (result.status === "failed") {
     notice(ctx, "The ChatGPT subscription rejected its login and it could not be renewed. Run /login \u2192 ChatGPT Plus/Pro to sign in again.", "error");
@@ -397,7 +400,7 @@ export async function handleMainRefusal(orchestrator: Orchestrator, ctx: any): P
     return;
   }
 
-  const mainSpec = liveSpec(ctx);
+  const mainSpec = liveSpec(ctx) || resolveSpec(orchestrator.config.agents.main.model) || "";
   const next = refusalFallbackSpec(mainSpec);
   if (!next || next === mainSpec) {
     orchestrator.continuationHalted = true;

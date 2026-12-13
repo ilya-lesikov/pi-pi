@@ -20,7 +20,9 @@ export function migrateModelRef(ref: string): string {
   const parts = splitSpec(ref);
   if (!parts || !TIER_ROUTED_PROVIDERS.has(parts.provider)) return ref;
   const slot = slotOfModelId(parts.id);
-  return slot ? formatSlotRef(slot.family, slot.slot, slot.pro) : ref;
+  return slot && (slot.family === "claude" || slot.family === "gpt")
+    ? formatSlotRef(slot.family, slot.slot, slot.pro)
+    : ref;
 }
 
 function isObject(value: unknown): value is Record<string, any> {

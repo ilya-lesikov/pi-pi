@@ -1100,6 +1100,8 @@ describe("isCodexCredentialRejection", () => {
     expect(isCodexCredentialRejection(codex, "Your authentication token has expired. Please try refreshing it.")).toBe(true);
     expect(isCodexCredentialRejection(codex, "Encountered invalidated oauth token for user, failing request")).toBe(true);
     expect(isCodexCredentialRejection(codex, "401 Unauthorized")).toBe(true);
+    expect(isCodexCredentialRejection("openai/gpt-6.2-astra", "401 Unauthorized")).toBe(true);
+    expect(isCodexCredentialRejection("openai/gpt-6.2-astra", "401 Unauthorized", false)).toBe(false);
     expect(isCodexCredentialRejection(codex, "429 Too Many Requests")).toBe(false);
     expect(isCodexCredentialRejection("anthropic/claude-opus-4-8", "Your authentication token has expired.")).toBe(false);
     expect(isCodexCredentialRejection(undefined, "401")).toBe(false);

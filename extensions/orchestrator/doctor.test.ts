@@ -77,7 +77,7 @@ describe("runDoctor", () => {
 
   it("reports the provider priority in the Providers section", async () => {
     const text = await report(makeAgentDir([]));
-    expect(text).toContain("Priority: claude-sub › codex › copilot › llm-api");
+    expect(text).toContain("Priority: claude-sub › codex › copilot › zai › kimi-code › moonshot › minimax › llm-api");
   });
 
   // A role whose slot no provider serves must say why, provider by provider,

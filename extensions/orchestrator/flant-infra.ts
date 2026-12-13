@@ -6,7 +6,7 @@ import * as piAiOAuth from "@earendil-works/pi-ai/oauth";
 import { getModel, getModels } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { readScopedRoutingSettings, type RoutingSettings } from "./config.js";
-import { DIRECT_SUB_PROVIDER, GATEWAY_SUB_MODEL_PREFIX, GATEWAY_SUB_PROVIDER, LLM_API_PROVIDER, CODEX_PROVIDER as CODEX, COPILOT_PROVIDER } from "./routing.js";
+import { DIRECT_SUB_PROVIDER, GATEWAY_SUB_MODEL_PREFIX, GATEWAY_SUB_PROVIDER, LLM_API_PROVIDER, CODEX_PROVIDER as CODEX } from "./routing.js";
 import { getLogger } from "./log.js";
 import { buildUserAgent, injectBillingHeader, CC_IDENTITY } from "./billing-spoof.js";
 
@@ -76,6 +76,7 @@ export const SUB_PROVIDER = GATEWAY_SUB_PROVIDER;
 
 /** pi's built-in provider for a personal ChatGPT Plus/Pro subscription. */
 export const CODEX_PROVIDER = CODEX;
+export const OPENAI_OAUTH_PROVIDER = "openai";
 
 const CLAUDE_REFRESH_MARGIN_MS = 5 * 60_000;
 const FORCED_REFRESH_COOLDOWN_MS = 60_000;
@@ -228,11 +229,23 @@ export function readCodexOAuthToken(): string | null {
  * that state: disabling it routes the work elsewhere, so the request that
  * would have refreshed the token never goes out and the login never recovers.
  */
-export function hasCodexCredential(): boolean {
-  const entry = readOAuthEntry<AnthropicOAuthCreds>(join(resolveAgentDir(), "auth.json"), CODEX_PROVIDER);
-  if (!entry || typeof entry.access !== "string" || !entry.access) return false;
+let rejectedOpenAiAccess: string | null = null;
+
+function hasRefreshableOAuthCredential(provider: string, requireOAuthType: boolean): boolean {
+  const entry = readOAuthEntry<AnthropicOAuthCreds & { type?: string }>(join(resolveAgentDir(), "auth.json"), provider);
+  if (!entry || (requireOAuthType && entry.type !== "oauth") || typeof entry.access !== "string" || !entry.access) return false;
   if (typeof entry.expires !== "number" || entry.expires > Date.now()) return true;
   return typeof entry.refresh === "string" && !!entry.refresh;
+}
+
+/** Whether pi's official Sign in with ChatGPT OAuth route is usable. */
+export function hasOpenAiSubscriptionCredential(): boolean {
+  const entry = readOAuthEntry<AnthropicOAuthCreds & { type?: string }>(join(resolveAgentDir(), "auth.json"), OPENAI_OAUTH_PROVIDER);
+  return hasRefreshableOAuthCredential(OPENAI_OAUTH_PROVIDER, true) && entry?.access !== rejectedOpenAiAccess;
+}
+
+export function hasCodexCredential(): boolean {
+  return hasOpenAiSubscriptionCredential() || hasRefreshableOAuthCredential(CODEX_PROVIDER, false);
 }
 
 /**
@@ -243,26 +256,43 @@ export function hasCodexCredential(): boolean {
 export async function refreshCodexOAuthToken(): Promise<string | null> {
   const authPath = join(resolveAgentDir(), "auth.json");
   if (!existsSync(authPath)) return null;
-  const entry = readOAuthEntry<AnthropicOAuthCreds>(authPath, CODEX_PROVIDER);
-  if (!entry || typeof entry.access !== "string" || !entry.access) return null;
-
-  const expires = typeof entry.expires === "number" ? entry.expires : 0;
-  if (expires > Date.now() + 5 * 60_000) return entry.access;
-  if (typeof entry.refresh !== "string" || !entry.refresh) return null;
-
-  try {
-    const refreshed = await refreshViaModelRegistry<AnthropicOAuthCreds>(authPath, CODEX_PROVIDER);
-    if (refreshed) return refreshed.access as string;
-  } catch (err: any) {
-    getLogger().debug({ s: "flant", err: err?.message }, "codex oauth token refresh failed");
+  for (const provider of [OPENAI_OAUTH_PROVIDER, CODEX_PROVIDER]) {
+    const entry = readOAuthEntry<AnthropicOAuthCreds & { type?: string }>(authPath, provider);
+    if (!entry || (provider === OPENAI_OAUTH_PROVIDER && entry.type !== "oauth") || typeof entry.access !== "string" || !entry.access) continue;
+    if (provider === OPENAI_OAUTH_PROVIDER && entry.access === rejectedOpenAiAccess) continue;
+    const expires = typeof entry.expires === "number" ? entry.expires : 0;
+    if (expires > Date.now() + 5 * 60_000) return entry.access;
+    if (typeof entry.refresh !== "string" || !entry.refresh) continue;
+    try {
+      const refreshed = await refreshViaModelRegistry<AnthropicOAuthCreds>(authPath, provider);
+      if (refreshed) {
+        if (provider === OPENAI_OAUTH_PROVIDER) rejectedOpenAiAccess = null;
+        return refreshed.access as string;
+      }
+      if (provider === OPENAI_OAUTH_PROVIDER) rejectedOpenAiAccess = entry.access;
+    } catch (err: any) {
+      if (provider === OPENAI_OAUTH_PROVIDER) rejectedOpenAiAccess = entry.access;
+      getLogger().debug({ s: "flant", provider, err: err?.message }, "chatgpt oauth token refresh failed");
+    }
   }
   return null;
 }
 
 const CODEX_REJECTED_AGAIN_MS = 10 * 60_000;
-let codexForcedAt = 0;
-let codexForcedMint: string | null = null;
-let codexForcedInFlight: Promise<ForcedRefreshResult> | null = null;
+interface ForcedCodexState {
+  at: number;
+  mint: string | null;
+  inFlight: Promise<ForcedRefreshResult> | null;
+}
+const forcedCodexStates = new Map<string, ForcedCodexState>();
+
+function forcedCodexState(provider: string): ForcedCodexState {
+  const existing = forcedCodexStates.get(provider);
+  if (existing) return existing;
+  const created = { at: 0, mint: null, inFlight: null };
+  forcedCodexStates.set(provider, created);
+  return created;
+}
 
 /**
  * Renew the ChatGPT credential although its stored expiry is days away: OpenAI
@@ -276,25 +306,31 @@ let codexForcedInFlight: Promise<ForcedRefreshResult> | null = null;
  * the old token after a renewal had already landed gets the new one; a token
  * this renewal minted being rejected in turn means the login itself is gone.
  */
-export async function forceRefreshCodexOAuthToken(failedAt: number = Date.now()): Promise<ForcedRefreshResult> {
-  if (codexForcedInFlight) return codexForcedInFlight;
-  codexForcedInFlight = (async (): Promise<ForcedRefreshResult> => {
+export async function forceRefreshCodexOAuthToken(
+  failedAt: number = Date.now(),
+  provider: string = CODEX_PROVIDER,
+): Promise<ForcedRefreshResult> {
+  const selected = provider === OPENAI_OAUTH_PROVIDER ? OPENAI_OAUTH_PROVIDER : CODEX_PROVIDER;
+  const state = forcedCodexState(selected);
+  if (state.inFlight) return state.inFlight;
+  state.inFlight = (async (): Promise<ForcedRefreshResult> => {
     const log = getLogger();
     const authPath = join(resolveAgentDir(), "auth.json");
-    const entry = existsSync(authPath) ? readOAuthEntry<AnthropicOAuthCreds>(authPath, CODEX_PROVIDER) : undefined;
+    const entry = existsSync(authPath) ? readOAuthEntry<AnthropicOAuthCreds & { type?: string }>(authPath, selected) : undefined;
     const current = typeof entry?.access === "string" ? entry.access : "";
-    if (!current) return { status: "failed" };
-    if (codexForcedMint && failedAt < codexForcedAt) return { status: "rotated", token: current };
-    // A token renewed moments ago and rejected at once says the login is gone,
-    // and renewing again would only spend another grant. One that served for a
-    // while before being rejected is a new rejection, renewed like the first.
-    if (codexForcedMint && current === codexForcedMint && Date.now() - codexForcedAt < CODEX_REJECTED_AGAIN_MS) {
-      log.warn({ s: "flant" }, "a freshly renewed chatgpt credential was rejected too; not renewing again");
+    const failed = (): ForcedRefreshResult => {
+      if (selected === OPENAI_OAUTH_PROVIDER && current) rejectedOpenAiAccess = current;
       return { status: "failed" };
+    };
+    if (!current || (selected === OPENAI_OAUTH_PROVIDER && entry?.type !== "oauth")) return failed();
+    if (state.mint && failedAt < state.at) return { status: "rotated", token: current };
+    if (state.mint && current === state.mint && Date.now() - state.at < CODEX_REJECTED_AGAIN_MS) {
+      log.warn({ s: "flant", provider: selected }, "a freshly renewed chatgpt credential was rejected too; not renewing again");
+      return failed();
     }
-    if (Date.now() - codexForcedAt < FORCED_REFRESH_COOLDOWN_MS) return { status: "throttled" };
-    if (typeof entry?.refresh !== "string" || !entry.refresh || !modelRegistryRef?.getApiKeyForProvider) return { status: "failed" };
-    codexForcedAt = Date.now();
+    if (Date.now() - state.at < FORCED_REFRESH_COOLDOWN_MS) return { status: "throttled" };
+    if (typeof entry?.refresh !== "string" || !entry.refresh || !modelRegistryRef?.getApiKeyForProvider) return failed();
+    state.at = Date.now();
     let cleared = false;
     try {
       const release = await lockfile.lock(authPath, {
@@ -303,34 +339,35 @@ export async function forceRefreshCodexOAuthToken(failedAt: number = Date.now())
       });
       try {
         const stored = JSON.parse(readFileSync(authPath, "utf-8")) as Record<string, any>;
-        const now = stored[CODEX_PROVIDER];
-        // Another process renewed it since: that token is the one to use.
-        if (now?.access && now.access !== current) {
-          codexForcedMint = now.access;
+        const now = stored[selected];
+        if (!now?.access || (selected === OPENAI_OAUTH_PROVIDER && now.type !== "oauth")) return failed();
+        if (now.access !== current) {
+          state.mint = now.access;
           return { status: "rotated", token: now.access };
         }
-        stored[CODEX_PROVIDER] = { ...now, expires: 0 };
+        stored[selected] = { ...now, expires: 0 };
         writeFileSync(authPath, JSON.stringify(stored, null, 2) + "\n", "utf-8");
         cleared = true;
       } finally {
         await release();
       }
     } catch (err: any) {
-      log.warn({ s: "flant", err: err?.message }, "could not mark the rejected chatgpt credential for renewal");
-      if (!cleared) return { status: "failed" };
+      log.warn({ s: "flant", provider: selected, err: err?.message }, "could not mark the rejected chatgpt credential for renewal");
+      if (!cleared) return failed();
     }
-    await renewThroughRegistry(CODEX_PROVIDER);
-    const renewed = readOAuthEntry<AnthropicOAuthCreds>(authPath, CODEX_PROVIDER);
+    await renewThroughRegistry(selected);
+    const renewed = readOAuthEntry<AnthropicOAuthCreds>(authPath, selected);
     const token = typeof renewed?.access === "string" ? renewed.access : "";
-    if (!token || token === current || typeof renewed?.expires !== "number" || renewed.expires <= Date.now()) return { status: "failed" };
-    codexForcedMint = token;
-    log.info({ s: "flant" }, "renewed the chatgpt credential after a rejected request");
+    if (!token || token === current || typeof renewed?.expires !== "number" || renewed.expires <= Date.now()) return failed();
+    if (selected === OPENAI_OAUTH_PROVIDER) rejectedOpenAiAccess = null;
+    state.mint = token;
+    log.info({ s: "flant", provider: selected }, "renewed the chatgpt credential after a rejected request");
     return { status: "rotated", token };
   })();
   try {
-    return await codexForcedInFlight;
+    return await state.inFlight;
   } finally {
-    codexForcedInFlight = null;
+    state.inFlight = null;
   }
 }
 

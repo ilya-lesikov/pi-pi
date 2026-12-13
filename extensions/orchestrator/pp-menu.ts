@@ -13,6 +13,7 @@ import {
   readRawConfig,
   removeConfigValue,
   writeConfigValue,
+  type NormalizedPiPiConfig,
   type PiPiConfig,
   type PoolEntry,
   type PoolKey,
@@ -283,7 +284,7 @@ function tryClearConfigOverride(orchestrator: Orchestrator, scope: Scope, keyPat
   }
 }
 
-function refreshRuntimeAfterConfigChange(orchestrator: Orchestrator, keyPath: string[]): void {
+function refreshRuntimeAfterConfigChange(orchestrator: Orchestrator, keyPath: string[], previous: NormalizedPiPiConfig): void {
   const key = keyPath.join(".");
   if (keyPath[0] === "providers" || keyPath[0] === "models") {
     void reconcileRouting(orchestrator, orchestrator.lastCtx, keyPath[0] === "providers" || keyPath[1] === "claude");
@@ -292,14 +293,25 @@ function refreshRuntimeAfterConfigChange(orchestrator: Orchestrator, keyPath: st
   if (keyPath[0] === "agents") {
     orchestrator.registerAgents(true);
     if (keyPath[1] === "maxConcurrentSubagents") orchestrator.workers?.poke();
-    // Changing the configured main model is a deliberate pick: it applies even
-    // to a session started on --model.
-    if (keyPath[1] === "main" && orchestrator.lastCtx) {
-      orchestrator.mainPickedByHand = false;
-      // Never from inside a live request: the menu can be open while the agent works.
-      void orchestrator.runModelSwitchBetweenTurns(async () => {
-        if (!await orchestrator.applyMainAgent(orchestrator.lastCtx)) notice(orchestrator.lastCtx, mainUnavailableMessage(orchestrator), "warning");
-      });
+    const changesSet = previous.agents.set !== orchestrator.config.agents.set;
+    const touchesMain = keyPath[1] === "set" || keyPath[1] === "main" || (keyPath[1] === "sets" && keyPath[3] === "main");
+    const changesMain = touchesMain && !isDeepStrictEqual(previous.agents.main, orchestrator.config.agents.main);
+    // A set can change only worker pins while keeping the same main, so its
+    // provider registration and catalog refresh cannot depend on changesMain.
+    if (changesSet || (changesMain && orchestrator.lastCtx)) {
+      void (async () => {
+        if (changesSet) {
+          const result = await updateFlantInfra(orchestrator.pi, { cwd: orchestrator.cwd, pinnedSpecs: pinnedRoleSpecs(orchestrator.config) });
+          if (!result.ok && readGatewayApiKey()) notice(orchestrator.lastCtx, `LLM API update failed: ${result.error ?? "unknown error"}`, "warning");
+          if (orchestrator.lastCtx) captureAvailableModels(orchestrator.lastCtx);
+          orchestrator.registerAgents(true);
+        }
+        if (!changesMain || !orchestrator.lastCtx) return;
+        orchestrator.mainPickedByHand = false;
+        await orchestrator.runModelSwitchBetweenTurns(async () => {
+          if (!await orchestrator.applyMainAgent(orchestrator.lastCtx)) notice(orchestrator.lastCtx, mainUnavailableMessage(orchestrator), "warning");
+        });
+      })();
     }
     return;
   }
@@ -330,21 +342,23 @@ async function reconcileRouting(orchestrator: Orchestrator, ctx: any, reregister
 }
 
 function applyConfigChange(orchestrator: Orchestrator, scope: Scope, keyPath: string[], value: any): void {
+  const previous = orchestrator.config;
   const result = tryApplyConfigChange(orchestrator, scope, keyPath, value);
   if (!result.ok) {
     notice(orchestrator.lastCtx, `Config update rejected: ${result.error}`, "error");
     return;
   }
-  refreshRuntimeAfterConfigChange(orchestrator, keyPath);
+  refreshRuntimeAfterConfigChange(orchestrator, keyPath, previous);
 }
 
 function clearConfigOverride(orchestrator: Orchestrator, scope: Scope, keyPath: string[]): void {
+  const previous = orchestrator.config;
   const result = tryClearConfigOverride(orchestrator, scope, keyPath);
   if (!result.ok) {
     notice(orchestrator.lastCtx, `Config update rejected: ${result.error}`, "error");
     return;
   }
-  refreshRuntimeAfterConfigChange(orchestrator, keyPath);
+  refreshRuntimeAfterConfigChange(orchestrator, keyPath, previous);
 }
 
 // Writes that match the effective default for the chosen scope clear the
@@ -357,11 +371,11 @@ function applyScopeChoice(orchestrator: Orchestrator, keyPath: string[], value: 
     const mergedWithoutScope = scope === "global"
       ? (() => {
         deleteNestedValue(globalConfig, keyPath);
-        return mergeConfigLayers(globalConfig, null);
+        return mergeConfigLayers(globalConfig, null, { applyModelSet: false });
       })()
       : (() => {
         deleteNestedValue(projectConfig, keyPath);
-        return mergeConfigLayers(globalConfig, projectConfig);
+        return mergeConfigLayers(globalConfig, projectConfig, { applyModelSet: false });
       })();
     if (isDeepStrictEqual(value, getNestedValue(mergedWithoutScope, keyPath))) {
       clearConfigOverride(orchestrator, scope, keyPath);
@@ -503,7 +517,7 @@ async function pickModel(ctx: any, currentModel?: string): Promise<string | null
   for (const family of FAMILIES) {
     for (const def of slotsOf(family).slice().reverse()) {
       add(formatSlotRef(family, def.slot));
-      if (family === "gpt" && !orchestratorOverride(family)) add(formatSlotRef(family, def.slot, true));
+      if (def.proVariant && !orchestratorOverride(family)) add(formatSlotRef(family, def.slot, true));
     }
   }
   if (currentModel && !isSlotRef(currentModel)) {
@@ -658,6 +672,12 @@ async function showGeneralSettings(orchestrator: Orchestrator, ctx: any): Promis
   }
 }
 
+function activeAgentKeyPath(orchestrator: Orchestrator, suffix: string[]): string[] {
+  return orchestrator.config.agents.set === "chinese"
+    ? ["agents", "sets", "chinese", ...suffix]
+    : ["agents", ...suffix];
+}
+
 async function showAgentEditor(orchestrator: Orchestrator, ctx: any, basePath: string[], label: string, getCurrent: () => { model: string; thinking: string }): Promise<void> {
   for (;;) {
     const current = getCurrent();
@@ -688,7 +708,7 @@ async function showAgentEditor(orchestrator: Orchestrator, ctx: any, basePath: s
 // the WHOLE effective array into the chosen scope. A global write under an
 // existing project override would be silently masked — surface that instead.
 async function writePool(orchestrator: Orchestrator, ctx: any, pool: PoolKey, next: PoolEntry[]): Promise<boolean> {
-  const keyPath = ["agents", "subagents", "pools", pool];
+  const keyPath = activeAgentKeyPath(orchestrator, ["subagents", "pools", pool]);
   const scope = await pickScope(ctx, orchestrator);
   if (!scope) return false;
   if (scope === "global" && hasLayerOverride(orchestrator, "project", keyPath)) {
@@ -743,7 +763,7 @@ async function showPoolEntryEditor(orchestrator: Orchestrator, ctx: any, pool: P
 }
 
 async function showPoolSettings(orchestrator: Orchestrator, ctx: any, pool: PoolKey, label: string): Promise<void> {
-  const keyPath = ["agents", "subagents", "pools", pool];
+  const keyPath = activeAgentKeyPath(orchestrator, ["subagents", "pools", pool]);
   for (;;) {
     const entries = orchestrator.config.agents.subagents.pools[pool] ?? [];
     const options: OptionInput[] = [];
@@ -832,16 +852,16 @@ async function showAgentsSettings(orchestrator: Orchestrator, ctx: any): Promise
     const choice = await selectOption(ctx, "Agents", options);
     if (!choice || choice === BACK) return;
     if (choice === "Main") {
-      await showAgentEditor(orchestrator, ctx, ["agents", "main"], "Main", () => orchestrator.config.agents.main);
+      await showAgentEditor(orchestrator, ctx, activeAgentKeyPath(orchestrator, ["main"]), "Main", () => orchestrator.config.agents.main);
       continue;
     }
     if (choice === "Quick") {
-      await showAgentEditor(orchestrator, ctx, ["agents", "quick"], "Quick", () => orchestrator.config.agents.quick);
+      await showAgentEditor(orchestrator, ctx, activeAgentKeyPath(orchestrator, ["quick"]), "Quick", () => orchestrator.config.agents.quick);
       continue;
     }
     const simple = SIMPLE_ROLES.find((item) => item.label === choice);
     if (simple) {
-      await showAgentEditor(orchestrator, ctx, ["agents", "subagents", "simple", simple.role], simple.label, () => orchestrator.config.agents.subagents.simple[simple.role]);
+      await showAgentEditor(orchestrator, ctx, activeAgentKeyPath(orchestrator, ["subagents", "simple", simple.role]), simple.label, () => orchestrator.config.agents.subagents.simple[simple.role]);
       continue;
     }
     const pool = POOL_ITEMS.find((item) => item.label === choice);
@@ -1007,11 +1027,15 @@ async function showPromptcapSettings(orchestrator: Orchestrator, ctx: any): Prom
 
 type ProviderStatus = "Ready" | "Serving" | "Paused" | "No credentials" | "Unused" | "Disabled";
 
-function providerCredential(provider: ProviderName): boolean {
+function providerCredential(orchestrator: Orchestrator, provider: ProviderName): boolean {
   switch (provider) {
     case "claude-sub": return hasClaudeSubCredential();
     case "codex": return hasCodexCredential();
     case "copilot": return !!(process.env.COPILOT_GITHUB_TOKEN || readCopilotOAuthToken());
+    case "zai": return catalogModelsOf("zai").length > 0 || catalogModelsOf("zai-coding-cn").length > 0;
+    case "kimi-code": return catalogModelsOf("kimi-coding").length > 0;
+    case "moonshot": return catalogModelsOf(orchestrator.config.providers.moonshot.region === "cn" ? "moonshotai-cn" : "moonshotai").length > 0;
+    case "minimax": return catalogModelsOf("minimax").length > 0 || catalogModelsOf("minimax-cn").length > 0;
     case "llm-api": return !!readGatewayApiKey();
   }
 }
@@ -1024,11 +1048,15 @@ function roleRefs(orchestrator: Orchestrator): string[] {
 function providerStatus(orchestrator: Orchestrator, provider: ProviderName): { status: ProviderStatus; detail: string } {
   const settings = orchestrator.config;
   if (!settings.providers[provider].enabled) return { status: "Disabled", detail: "" };
-  if (!providerCredential(provider)) {
+  if (!providerCredential(orchestrator, provider)) {
     const how: Record<ProviderName, string> = {
       "claude-sub": "/login → Anthropic",
       codex: "/login → OpenAI (ChatGPT Plus/Pro)",
       copilot: "/login → GitHub Copilot, or COPILOT_GITHUB_TOKEN",
+      zai: "/login → Z.AI",
+      "kimi-code": "/login → Kimi Coding",
+      moonshot: "/login → Moonshot AI",
+      minimax: "/login → MiniMax",
       "llm-api": "set LLM_API_KEY",
     };
     return { status: "No credentials", detail: how[provider] };
@@ -1050,7 +1078,11 @@ function providerServes(provider: ProviderName): string {
     case "claude-sub": return "Claude";
     case "codex": return "GPT";
     case "copilot": return "Claude, GPT";
-    case "llm-api": return "GPT, any override";
+    case "zai": return "GLM";
+    case "kimi-code":
+    case "moonshot": return "Kimi";
+    case "minimax": return "MiniMax";
+    case "llm-api": return "all families and overrides";
   }
 }
 
@@ -1101,6 +1133,25 @@ function routeLabel(route: ClaudeSubRoute[]): string {
   return route.map((r) => (r === "direct" ? "direct" : "via LLM API")).join(", then ");
 }
 
+async function showMoonshotRegion(orchestrator: Orchestrator, ctx: any): Promise<void> {
+  const keyPath = ["providers", "moonshot", "region"];
+  for (;;) {
+    const current = orchestrator.config.providers.moonshot.region;
+    const choice = await selectOption(ctx, "Moonshot region", [
+      opt(`Global${current === "global" ? " [active]" : ""}`, "api.moonshot.ai"),
+      opt(`China${current === "cn" ? " [active]" : ""}`, "api.moonshot.cn"),
+      ...buildResetOptions(orchestrator, keyPath),
+      opt(BACK, "Return to the previous menu"),
+    ]);
+    if (!choice || choice === BACK) return;
+    if (choice.startsWith("Global") || choice.startsWith("China")) {
+      applyScopeChoice(orchestrator, keyPath, choice.startsWith("China") ? "cn" : "global", await pickScope(ctx, orchestrator));
+      continue;
+    }
+    await maybeHandleResetChoice(orchestrator, ctx, choice, keyPath);
+  }
+}
+
 async function showProvider(orchestrator: Orchestrator, ctx: any, provider: ProviderName): Promise<void> {
   for (;;) {
     const config = orchestrator.config.providers;
@@ -1114,6 +1165,7 @@ async function showProvider(orchestrator: Orchestrator, ctx: any, provider: Prov
     if (index > 0) options.push(opt("Move up", `Position ${index + 1} of ${config.order.length} → ${index}`));
     if (index < config.order.length - 1) options.push(opt("Move down", `Position ${index + 1} of ${config.order.length} → ${index + 2}`));
     if (provider === "claude-sub") options.push(opt(`Route: ${routeLabel(config["claude-sub"].route)}`, "How requests reach Anthropic; both bill the same subscription"));
+    if (provider === "moonshot") options.push(opt(`Region: ${config.moonshot.region === "cn" ? "China" : "Global"}`, "Use the endpoint where this API key was issued"));
     if (provider === "llm-api") {
       const cache = loadLlmApiCache();
       options.push(
@@ -1135,6 +1187,8 @@ async function showProvider(orchestrator: Orchestrator, ctx: any, provider: Prov
       await moveProvider(orchestrator, ctx, provider, 1);
     } else if (choice.startsWith("Route:")) {
       await showClaudeSubRoute(orchestrator, ctx);
+    } else if (choice.startsWith("Region:")) {
+      await showMoonshotRegion(orchestrator, ctx);
     } else if (choice.startsWith("Auto-update on startup:")) {
       await showBooleanSetting(orchestrator, ctx, "Auto-update on startup", ["providers", "llm-api", "autoUpdate"], "Refresh the model list each time pi starts", "Reuse the cached list until it is updated by hand");
     } else if (choice.startsWith("Cache period:")) {
@@ -1175,7 +1229,13 @@ async function showProvidersSettings(orchestrator: Orchestrator, ctx: any): Prom
     const byTitle = new Map<string, ProviderName>();
     const options: OptionInput[] = config.order.map((provider, i) => {
       const { status, detail } = providerStatus(orchestrator, provider);
-      const extra = provider === "claude-sub" ? ` · ${routeLabel(config["claude-sub"].route)}` : provider === "llm-api" ? " · paid" : "";
+      const extra = provider === "claude-sub"
+        ? ` · ${routeLabel(config["claude-sub"].route)}`
+        : provider === "moonshot"
+        ? ` · ${config.moonshot.region}`
+        : provider === "llm-api"
+        ? " · paid"
+        : "";
       const title = `${i + 1}  ${PROVIDER_LABEL[provider]}  [${status}]`;
       byTitle.set(title, provider);
       return opt(title, `${detail || `Serves ${providerServes(provider)}`}${extra}`);
@@ -1300,7 +1360,7 @@ async function showSlotPin(orchestrator: Orchestrator, ctx: any, family: FamilyN
   for (const provider of catalogProviders()) {
     for (const id of catalogModelsOf(provider)) {
       const bare = id.replace(/^sub\//, "");
-      if (def.pattern.test(bare) && !bare.endsWith("-pro")) versions.add(bare.replace(/\./g, "-"));
+      if (def.pattern.test(bare) && (!def.proVariant || !bare.endsWith("-pro"))) versions.add(bare);
     }
   }
   const options: OptionInput[] = [opt("Latest", "Use the newest version any provider serves")];
@@ -1351,17 +1411,44 @@ async function showFamilySettings(orchestrator: Orchestrator, ctx: any, family: 
   }
 }
 
+async function showModelSet(orchestrator: Orchestrator, ctx: any): Promise<void> {
+  const keyPath = ["agents", "set"];
+  for (;;) {
+    const current = orchestrator.config.agents.set;
+    const options: OptionInput[] = [
+      opt(`Western${current === "western" ? " [active]" : ""}`, "Claude and GPT role defaults"),
+      opt(`Chinese${current === "chinese" ? " [active]" : ""}`, "GLM main and workers; Kimi + MiniMax advisors, reviewers, and deep-debuggers"),
+      ...buildResetOptions(orchestrator, keyPath),
+      opt(BACK, "Return to the previous menu"),
+    ];
+    const choice = await selectOption(ctx, "Model set · manual switch", options);
+    if (!choice || choice === BACK) return;
+    if (choice.startsWith("Western") || choice.startsWith("Chinese")) {
+      const set = choice.startsWith("Western") ? "western" : "chinese";
+      applyScopeChoice(orchestrator, keyPath, set, await pickScope(ctx, orchestrator));
+      continue;
+    }
+    await maybeHandleResetChoice(orchestrator, ctx, choice, keyPath);
+  }
+}
+
 async function showModelsSettings(orchestrator: Orchestrator, ctx: any): Promise<void> {
   for (;;) {
-    const options: OptionInput[] = FAMILIES.map((family) => {
+    const setLabel = orchestrator.config.agents.set === "western" ? "Western" : "Chinese";
+    const options: OptionInput[] = [opt(`Model set: ${setLabel}`, "Manual switch; credentials never change it automatically")];
+    options.push(...FAMILIES.map((family) => {
       const override = orchestrator.config.models[family].override;
       const pins = Object.keys(orchestrator.config.models[family].pins).length;
       const summary = override ? `overridden by ${override.provider} (${override.model})` : pins > 0 ? `${pins} slot(s) pinned, others latest` : "latest of each slot";
       return opt(FAMILY_LABEL[family], summary);
-    });
+    }));
     options.push(opt(BACK, "Return to the previous menu"));
     const choice = await selectOption(ctx, "Models", options);
     if (!choice || choice === BACK) return;
+    if (choice.startsWith("Model set:")) {
+      await showModelSet(orchestrator, ctx);
+      continue;
+    }
     const family = FAMILIES.find((f) => FAMILY_LABEL[f] === choice);
     if (family) await showFamilySettings(orchestrator, ctx, family);
   }

@@ -162,16 +162,19 @@ Outside the terminal both use the host's own dialogs, kept within the limits of 
 
 ## Models and providers
 
-Roles name a model slot, not a provider: Claude Haiku, Sonnet, Opus and Fable, and GPT Luna, Terra, Sol and Astra (GPT also with a costlier Pro variant), written `claude/opus` or `gpt/astra:pro` in config. Each slot runs on the newest version the first provider in a priority list serves:
+Roles name a model slot, not a provider. The built-in families are Claude Haiku, Sonnet, Opus and Fable; GPT Luna, Terra, Sol and Astra (also with a costlier Pro variant); GLM Flash and Flagship; Kimi Flagship; and MiniMax Flagship. Config references look like `claude/opus`, `gpt/astra:pro` and `glm/flagship`. Each slot runs on the newest compatible version the first provider in the priority list serves:
 
 - Claude subscription — reached directly or through the LLM API gateway, in the order you choose;
-- ChatGPT subscription;
+- ChatGPT subscription — pi's `/login → OpenAI` OAuth route first, then its Codex route;
 - GitHub Copilot;
+- Z.AI Coding Plan, Kimi Coding, Moonshot API and MiniMax Coding Plan;
 - LLM API — paid per token.
 
-A provider without credentials serves nothing and is passed over. On a rate limit the provider steps aside — a subscription for the whole account, the others for that one model — and work moves to the next one that serves the slot, paid LLM API included; it comes back once the limit clears. A slot can be locked to one version, and a role can name an exact `provider/model`, which routing then never moves.
+Moonshot keys are region-specific even though pi uses `MOONSHOT_API_KEY` for both endpoints; set the key, then choose Global or China under the provider's settings. A provider without credentials serves nothing and is passed over. On a rate limit an account-scoped provider steps aside as a whole; other providers step aside only for that model. Work moves to the next provider that serves the slot, paid LLM API included, and returns once the limit clears. A slot can be locked to one version, and a role can name an exact `provider/model`, which routing then never moves.
 
-The quick agent (`agents.quick`, Claude Haiku without thinking by default) answers one prompt for programs outside a session: `pi -p --pp-agent quick` reads the prompt from stdin, runs it on that model with no tools and no orchestrator prompt, prints the answer and exits; it exits with code 2 and the reason on stderr when the model has nothing to run on, and `--pp-agent-check` only prints the model it would use. Add `--no-extensions -e <pi-pi directory>` to keep other extensions from starting.
+`/pp → Settings → Models → Model set` switches role defaults manually; credentials never switch it automatically. Western keeps Claude as main/task and GPT plus Claude in the specialist pools. Chinese uses GLM Flagship for main/task, GLM Flash for quick/explore/librarian, and Kimi plus MiniMax for advisors, reviewers and deep-debuggers. Each set keeps its own role customizations when you switch away and back. Switching sets applies that set's main model even when pi was started with `--model`.
+
+The quick agent (`agents.quick`, Claude Haiku in Western or GLM Flash in Chinese, without thinking by default) answers one prompt for programs outside a session: `pi -p --pp-agent quick` reads the prompt from stdin, runs it on that model with no tools and no orchestrator prompt, prints the answer and exits; it exits with code 2 and the reason on stderr when the model has nothing to run on, and `--pp-agent-check` only prints the model it would use. Add `--no-extensions -e <pi-pi directory>` to keep other extensions from starting.
 
 A model pi is started with (`--model`, `--provider`, `--thinking`, as apps like bb pass it) is kept instead of being replaced by the configured main model, and provider or routing changes leave it alone (changing the main model itself in `/pp` still applies); workers keep their own routing.
 

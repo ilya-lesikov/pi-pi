@@ -418,7 +418,7 @@ describe("session-first core", () => {
       const reason = orphaned.result.content[0].text;
       expect(reason).toContain("advisor_claude-fable_high has no model to run on right now (claude/fable)");
       expect(reason).toContain("✗ Claude subscription: no credentials");
-      expect(reason).toContain("✗ ChatGPT subscription: no model for Claude Fable");
+      expect(reason).toContain("✗ ChatGPT subscription: does not serve Claude");
       expect(reason).toContain("/pp › Settings › Providers");
       expect(orphaned.spawned).toEqual([]);
 

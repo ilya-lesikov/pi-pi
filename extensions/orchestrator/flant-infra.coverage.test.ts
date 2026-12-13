@@ -68,7 +68,15 @@ describe("stored OAuth tokens", () => {
     expect(missing.readCopilotOAuthToken()).toBeNull();
   });
 
+  it("recognizes only OAuth OpenAI credentials as ChatGPT subscription routes", async () => {
+    expect((await load(agentDir({ openai: { type: "oauth", access: "a", expires: Date.now() + HOUR } }))).hasOpenAiSubscriptionCredential()).toBe(true);
+    expect((await load(agentDir({ openai: { type: "oauth", access: "a", expires: 1, refresh: "r" } }))).hasOpenAiSubscriptionCredential()).toBe(true);
+    expect((await load(agentDir({ openai: { type: "oauth", access: "a", expires: 1 } }))).hasOpenAiSubscriptionCredential()).toBe(false);
+    expect((await load(agentDir({ openai: { type: "api_key", key: "sk-test" } }))).hasOpenAiSubscriptionCredential()).toBe(false);
+  });
+
   it("counts an expired ChatGPT login as a credential only while it can be refreshed", async () => {
+    expect((await load(agentDir({ openai: { type: "oauth", access: "a", expires: Date.now() + HOUR } }))).hasCodexCredential()).toBe(true);
     expect((await load(agentDir({ "openai-codex": { access: "a" } }))).hasCodexCredential()).toBe(true);
     expect((await load(agentDir({ "openai-codex": { access: "a", expires: 1, refresh: "r" } }))).hasCodexCredential()).toBe(true);
     expect((await load(agentDir({ "openai-codex": { access: "a", expires: 1 } }))).hasCodexCredential()).toBe(false);
@@ -98,6 +106,19 @@ describe("refreshCodexOAuthToken", () => {
     const failing = await load(agentDir({ "openai-codex": { access: "old", refresh: "r", expires: 1 } }));
     failing.setModelRegistry({ getApiKeyForProvider: vi.fn(async () => { throw new Error("offline"); }) });
     expect(await failing.refreshCodexOAuthToken()).toBeNull();
+  });
+
+  it("quarantines a rejected official login until a new access token is stored", async () => {
+    const dir = agentDir({ openai: { type: "oauth", access: "rejected", refresh: "r", expires: 1 } });
+    const mod = await load(dir);
+    mod.setModelRegistry({ getApiKeyForProvider: vi.fn(async () => { throw new Error("refresh_token_invalidated"); }) });
+    expect(await mod.refreshCodexOAuthToken()).toBeNull();
+    expect(mod.hasOpenAiSubscriptionCredential()).toBe(false);
+
+    writeFileSync(join(dir, "auth.json"), JSON.stringify({
+      openai: { type: "oauth", access: "new-login", refresh: "r2", expires: Date.now() + HOUR },
+    }));
+    expect(mod.hasOpenAiSubscriptionCredential()).toBe(true);
   });
 
   it("rejects what the registry persisted when it is already expired", async () => {

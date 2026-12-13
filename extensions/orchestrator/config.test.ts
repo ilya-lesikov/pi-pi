@@ -87,19 +87,62 @@ describe("validateConfig", () => {
 
   it("defaults every provider on, in subscription-first order, and validates the sections", () => {
     const d = getDefaultConfig();
-    expect(d.providers.order).toEqual(["claude-sub", "codex", "copilot", "llm-api"]);
+    expect(d.providers.order).toEqual(["claude-sub", "codex", "copilot", "zai", "kimi-code", "moonshot", "minimax", "llm-api"]);
     expect(d.providers["claude-sub"]).toEqual({ enabled: true, route: ["llm-api", "direct"] });
+    expect(d.providers.moonshot).toEqual({ enabled: true, region: "global" });
     expect(d.providers.fallback).toEqual({ auto: true, retryAfterMinutes: 10 });
     expect(d.models.claude).toEqual({ override: null, pins: {} });
-    expect(() => validateConfig({ providers: { order: ["copilot", "claude-sub"] } })).not.toThrow();
+    expect(d.models.glm).toEqual({ override: null, pins: {} });
+    expect(d.models.kimi).toEqual({ override: null, pins: {} });
+    expect(d.models.minimax).toEqual({ override: null, pins: {} });
+    expect(() => validateConfig({ providers: { order: ["copilot", "claude-sub", "zai"] } })).not.toThrow();
     expect(() => validateConfig({ providers: { order: ["copilot", "copilot"] } })).toThrow("config.providers.order");
     expect(() => validateConfig({ providers: { order: ["bogus"] } })).toThrow("config.providers.order");
     expect(() => validateConfig({ providers: { "claude-sub": { route: [] } } })).toThrow("config.providers.claude-sub.route");
+    expect(() => validateConfig({ providers: { moonshot: { region: "automatic" } } })).toThrow("config.providers.moonshot.region");
     expect(() => validateConfig({ providers: { fallback: { retryAfterMinutes: 0 } } })).toThrow("config.providers.fallback.retryAfterMinutes");
     expect(() => validateConfig({ models: { claude: { override: { provider: "zai", model: "glm-5.3", slots: { opus: "glm-5.3" } } } } })).not.toThrow();
     expect(() => validateConfig({ models: { claude: { override: { provider: "zai", model: "glm-5.3", slots: { astra: "x" } } } } })).toThrow("not a claude slot");
     expect(() => validateConfig({ models: { claude: { override: { provider: "zai/x", model: "glm" } } } })).toThrow("provider name");
+    expect(() => validateConfig({ models: { glm: { pins: { flagship: "z-ai/glm-5.3-official" } } } })).not.toThrow();
+    expect(() => validateConfig({ models: { minimax: { pins: { flash: "MiniMax-M3" } } } })).toThrow("not a minimax slot");
     expect(() => validateConfig({ models: { gemini: {} } })).toThrow("not a family");
+  });
+
+  it("keeps Western role settings separate and selects Chinese role defaults manually", () => {
+    const western = mergeConfigLayers(null, null);
+    expect(western.agents.set).toBe("western");
+    expect(western.agents.main).toEqual({ model: "claude/opus", thinking: "high" });
+
+    const chinese = mergeConfigLayers({ agents: { set: "chinese" } }, null);
+    expect(chinese.agents.main).toEqual({ model: "glm/flagship", thinking: "high" });
+    expect(chinese.agents.quick).toEqual({ model: "glm/flash", thinking: "off" });
+    expect(chinese.agents.subagents.simple).toEqual({
+      explore: { model: "glm/flash", thinking: "medium" },
+      librarian: { model: "glm/flash", thinking: "medium" },
+      task: { model: "glm/flagship", thinking: "medium" },
+    });
+    expect(chinese.agents.subagents.pools.advisors.map((entry) => entry.model)).toEqual(["kimi/flagship", "minimax/flagship"]);
+  });
+
+  it("rejects an invalid inactive model-set profile before it can fail on a later switch", () => {
+    expect(() => mergeConfigLayers({
+      agents: { sets: { chinese: { subagents: { pools: { reviewers: [{}] } } } } },
+    }, null)).toThrow("config.agents.sets.chinese.subagents.pools.reviewers[0].model");
+  });
+
+  it("applies customizations only to their model set and preserves them across switches", () => {
+    const raw = {
+      agents: {
+        set: "chinese",
+        main: { model: "claude/fable", thinking: "xhigh" },
+        sets: { chinese: { main: { model: "glm/flagship", thinking: "xhigh" } } },
+      },
+    };
+    expect(mergeConfigLayers(raw, null).agents.main).toEqual({ model: "glm/flagship", thinking: "xhigh" });
+    raw.agents.set = "western";
+    expect(mergeConfigLayers(raw, null).agents.main).toEqual({ model: "claude/fable", thinking: "xhigh" });
+    expect(() => validateConfig({ agents: { set: "automatic" } })).toThrow("config.agents.set");
   });
 
   it("defaults contextInjection with all six toggles on and validates toggles", () => {
@@ -223,7 +266,9 @@ describe("family override layering", () => {
   });
 
   it("ranks a provider an order list leaves out last, rather than dropping it", () => {
-    expect(mergeConfigLayers({ providers: { order: ["copilot", "codex"] } }, null).providers.order).toEqual(["copilot", "codex", "claude-sub", "llm-api"]);
+    expect(mergeConfigLayers({ providers: { order: ["copilot", "codex"] } }, null).providers.order).toEqual([
+      "copilot", "codex", "claude-sub", "zai", "kimi-code", "moonshot", "minimax", "llm-api",
+    ]);
   });
 });
 
@@ -237,6 +282,7 @@ describe("migration from the provider-tier schema", () => {
     expect(migrateModelRef("github-copilot/claude-opus-4.8")).toBe("github-copilot/claude-opus-4.8");
     expect(migrateModelRef("openai-codex/gpt-6-astra")).toBe("openai-codex/gpt-6-astra");
     expect(migrateModelRef("pp-flant-openai/gemini-3.1-pro")).toBe("pp-flant-openai/gemini-3.1-pro");
+    expect(migrateModelRef("pp-flant-openai/z-ai/glm-5.3")).toBe("pp-flant-openai/z-ai/glm-5.3");
   });
 
   // Once a layer is on the new schema, a provider/model in it is a pin someone

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { homedir } from "os";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
-import { GLOBAL_CONFIG_PATH, mergeConfigLayers, readRawConfig, type NormalizedPiPiConfig } from "./config.js";
+import { GLOBAL_CONFIG_PATH, mergeConfigLayers, readRawConfig, type NormalizedPiPiConfig, type ProviderName } from "./config.js";
 import { hasClaudeSubCredential, isClaudeSubInUse, isCodexActive, isCopilotActive, loadLlmApiCache, loadRoutingSettings, readGatewayApiKey, resolveAgentDir } from "./flant-infra.js";
 import { buildPoolRoster } from "./agents/registry.js";
 import { catalogProviders, describeRef, FAMILIES, FAMILY_LABEL, isSlotRef, overrideModelFor, pinnedRoleSpecs, resolveRef, slotsOf, splitSpec } from "./routing.js";
@@ -147,6 +147,7 @@ export async function runDoctor(orchestrator: Orchestrator, ctx: any, options: D
   if (orchestrator.duplicateExtensionError) add("failure", "Duplicate extension copies detected (see startup notification)");
 
   category("Models");
+  add("pass", `Model set: ${config.agents.set === "chinese" ? "Chinese" : "Western"} (manual)`);
   const availableSpecs = listAvailableSpecs(ctx);
   if (availableSpecs.size === 0) {
     add("warning", "Model registry unavailable — cannot verify agent model routing");
@@ -350,6 +351,22 @@ export async function runDoctor(orchestrator: Orchestrator, ctx: any, options: D
     if (settings.providers.copilot.enabled) {
       if (isCopilotActive(settings)) add("pass", "Copilot credentials present");
       else add("warning", "Copilot enabled but credentials are missing (run /login → GitHub Copilot or set COPILOT_GITHUB_TOKEN)");
+    }
+    const nativeProviders: Array<{ logical: ProviderName; concrete: string[]; login: string }> = [
+      { logical: "zai", concrete: ["zai", "zai-coding-cn"], login: "Z.AI" },
+      { logical: "kimi-code", concrete: ["kimi-coding"], login: "Kimi Coding" },
+      { logical: "moonshot", concrete: [settings.providers.moonshot.region === "cn" ? "moonshotai-cn" : "moonshotai"], login: `Moonshot AI (${settings.providers.moonshot.region})` },
+      { logical: "minimax", concrete: ["minimax", "minimax-cn"], login: "MiniMax" },
+    ];
+    const availableProviders = new Set(catalogProviders());
+    for (const provider of nativeProviders) {
+      if (!settings.providers[provider.logical].enabled) {
+        add("pass", `${provider.login} disabled`);
+      } else if (provider.concrete.some((name) => availableProviders.has(name))) {
+        add("pass", `${provider.login} credentials present`);
+      } else {
+        add("warning", `${provider.login} enabled but credentials are missing (run /login or set the provider API key)`);
+      }
     }
     if (!settings.providers["llm-api"].enabled) {
       add("pass", "LLM API disabled");

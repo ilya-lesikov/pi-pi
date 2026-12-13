@@ -19,7 +19,7 @@ import { currentSkillSet } from "./skill-set.js";
 import { loadSkill } from "./skills-manifest.js";
 import { identityBlock, principlesBlock, toolsBlock, delegationBlock } from "./agents/tool-routing.js";
 import { buildPoolRoster } from "./agents/registry.js";
-import { pinnedRoleSpecs, resolveRef, setCatalog } from "./routing.js";
+import { pinnedRoleSpecs, resolveRef, setCatalog, setOpenAiSubscriptionEligible, splitSpec } from "./routing.js";
 import { createCustomFooter, setFooterContext, setFooterOrchestrator, setFooterStatus, setFooterTracker } from "./custom-footer.js";
 import { createUsageTracker, dumpUsageSummary, isSubscriptionRouted, loadUsageSummary, type UsageTracker } from "./usage-tracker.js";
 import { runAfterEdit } from "./commands.js";
@@ -44,7 +44,7 @@ import { HOLD_IDLE_MS, unfinishedSummary, type HoldOutcome } from "./workers/hol
 import { registerWorkerUi } from "./workers/ui.js";
 import type { WorkerRecord } from "./workers/types.js";
 import { ensureProviderRetrySettings, leaveRetriesTo, patchRetryPredicate } from "./provider-retry.js";
-import { loadRoutingSettings, noteSubscriptionCredentialAccepted, refreshCodexOAuthToken, refreshCopilotOAuthToken, refreshSubProvider, reviveSubscriptionCredential, setModelRegistry } from "./flant-infra.js";
+import { hasOpenAiSubscriptionCredential, loadRoutingSettings, noteSubscriptionCredentialAccepted, refreshCodexOAuthToken, refreshCopilotOAuthToken, refreshSubProvider, reviveSubscriptionCredential, setModelRegistry } from "./flant-infra.js";
 import type { Orchestrator } from "./orchestrator.js";
 
 const USAGE_TRACKER_KEY = Symbol.for("pi-pi:usage-tracker");
@@ -58,6 +58,7 @@ const CONTINUE_CHECK_IN = "[PI-PI] The question you ended on was put to your own
 const CONTINUE_STALLED = "[PI-PI] The previous turn stalled without completing. Continue where you left off and complete the request.";
 const CONTINUE_POLICY_BLOCKED = "[PI-PI] The provider refused that request under its usage policy and returned nothing. Retrying it unchanged will be refused again — the content it objected to is still in the conversation. Carry on with the request by another route: do not reproduce, quote or reconstruct the payload it refused, and if the objectionable part was incidental to what you were doing, do the rest without it. If the whole task genuinely cannot proceed without it, say so and stop.";
 const CONTINUE_COMPACTED = "[PI-PI] Context was compacted mid-task, which cut the tool loop short. Continue exactly where you left off; do not restart the work or re-report what is already done.";
+const beforeRequestRefreshers = new WeakMap<Orchestrator, (ctx: any) => Promise<boolean>>();
 
 export type ContinuationDecision = "none" | "objective" | "adjudicate" | "check-in";
 
@@ -121,7 +122,17 @@ export function captureAvailableModels(ctx: any): void {
   // An empty list is a host refresh in flight, not a world without models:
   // adopting it would strip every provider of its catalog.
   if (!Array.isArray(available) || available.length === 0) return;
+  const openAiSubscription = hasOpenAiSubscriptionCredential()
+    && available.some((model: any) => model?.provider === "openai" && ctx.modelRegistry?.isUsingOAuth?.(model) === true);
+  setOpenAiSubscriptionEligible(openAiSubscription);
   setCatalog(available.flatMap((model: any) => model?.provider && model?.id ? [`${model.provider}/${model.id}`] : []));
+}
+
+export function specUsesOpenAiOAuth(ctx: any, spec: string | undefined): boolean {
+  const parts = spec ? splitSpec(spec) : null;
+  if (!parts || parts.provider !== "openai") return true;
+  const model = ctx?.modelRegistry?.find?.(parts.provider, parts.id);
+  return !!model && ctx?.modelRegistry?.isUsingOAuth?.(model) === true;
 }
 
 export function mainUnavailableMessage(orchestrator: Orchestrator): string {
@@ -400,6 +411,40 @@ function registerLifecycle(orchestrator: Orchestrator): void {
       orchestrator.queueContinuation(CONTINUE_STALLED);
     }, 30000);
   };
+  const refreshBeforeRequest = async (ctx: any): Promise<boolean> => {
+    // Awaited before the host checks the selected model's auth: a logout must
+    // still be able to move the session to another credentialed route.
+    try { await refreshSubProvider(pi); } catch {}
+    try {
+      const settings = loadRoutingSettings(orchestrator.cwd);
+      if (settings.providers.copilot.enabled && !process.env.COPILOT_GITHUB_TOKEN) await refreshCopilotOAuthToken();
+      if (settings.providers.codex.enabled) await refreshCodexOAuthToken();
+      captureAvailableModels(ctx);
+      const nextMain = resolveRef(orchestrator.config.agents.main.model).spec;
+      const live = ctx?.model?.provider && ctx?.model?.id ? `${ctx.model.provider}/${ctx.model.id}` : "";
+      const ownsLiveModel = !!orchestrator.routedMainSpec && live === orchestrator.routedMainSpec;
+      if (ownsLiveModel && nextMain && nextMain !== orchestrator.routedMainSpec) {
+        if (!await orchestrator.restoreMainRouting(ctx)) {
+          notice(ctx, "Routing changed, but pi could not switch away from the previous model.", "error");
+          ctx?.abort?.();
+          return false;
+        }
+      } else if (ownsLiveModel && orchestrator.routedMainSpec?.startsWith("openai/") && !nextMain) {
+        notice(ctx, mainUnavailableMessage(orchestrator), "error");
+        ctx?.abort?.();
+        return false;
+      }
+      orchestrator.registerAgents();
+      return true;
+    } catch {
+      return true;
+    }
+  };
+  beforeRequestRefreshers.set(orchestrator, refreshBeforeRequest);
+  pi.on("input", async (_event: any, ctx) => {
+    if (ctx?.isIdle?.() === false) return;
+    if (!await refreshBeforeRequest(ctx)) return { action: "handled" as const };
+  });
   pi.on("turn_start", async (_event, ctx) => {
     orchestrator.lastCtx = ctx;
     orchestrator.mainTurnInFlight = true;
@@ -407,23 +452,11 @@ function registerLifecycle(orchestrator: Orchestrator): void {
     orchestrator.mainTurnToolInFlight = 0;
     orchestrator.mainTurnLastActivity = Date.now();
     startMainTurnWatchdog();
-    // Awaited: the request must not race a stale provider registration. Cheap
-    // when the token is fresh (a file read + compare); a network refresh only
-    // happens near expiry, exactly when waiting is required.
-    try { await refreshSubProvider(pi); } catch {}
-    try {
-      const settings = loadRoutingSettings(orchestrator.cwd);
-      if (settings.providers.copilot.enabled && !process.env.COPILOT_GITHUB_TOKEN) await refreshCopilotOAuthToken();
-      if (settings.providers.codex.enabled) await refreshCodexOAuthToken();
-      // A /login or an API key appearing between turns adds models after the
-      // session-start snapshot was taken, for any provider an override or a pin
-      // may name; pi refreshes its own availability, so this copy follows it.
-      captureAvailableModels(ctx);
-      // A provider that just went up or down changes which model each worker
-      // definition names; the guard inside makes this a no-op when it did not.
-      orchestrator.registerAgents();
-    } catch {}
+    await refreshBeforeRequest(ctx);
   });
+  // The host snapshots the next model before turn_start. Tool results are the
+  // last awaited boundary where a credential change can still reroute it.
+  pi.on("tool_result", async (_event: any, ctx) => { await refreshBeforeRequest(ctx); });
   pi.on("tool_execution_start", (event: any) => {
     orchestrator.mainTurnToolInFlight++;
     orchestrator.requestHadTools = true;
@@ -653,8 +686,8 @@ async function recoverWorkerFromProvider(orchestrator: Orchestrator, record: Wor
     moved = true;
   } else if (isProviderOutage(error)) {
     moved = await handleSubscriptionRouteOutage(orchestrator, ctx, record.modelId, "subagent");
-  } else if (isCodexCredentialRejection(record.modelId, error)) {
-    if (!await recoverCodexCredential(ctx, record.settledAt)) return false;
+  } else if (isCodexCredentialRejection(record.modelId, error, specUsesOpenAiOAuth(ctx, record.modelId))) {
+    if (!await recoverCodexCredential(ctx, record.settledAt, record.modelId)) return false;
     const workers = orchestrator.workers;
     return !!workers && resumeInPlace(workers, record, orchestrator.retriedSubagentIds, RESUME_AFTER_RENEWAL);
   } else if (isAuthError(error)) {
@@ -944,10 +977,16 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
     // whole conversation on a cold cache from inside a tool-call chain. Not
     // after a provider failure, which the handlers below route themselves:
     // restoring first could move the session back onto the failed model.
-    const codexRejected = message?.stopReason === "error" && isCodexCredentialRejection(mainSpecOf(message, ctx), message?.errorMessage);
+    const failedMainSpec = mainSpecOf(message, ctx);
+    const codexRejected = message?.stopReason === "error"
+      && isCodexCredentialRejection(failedMainSpec, message?.errorMessage, specUsesOpenAiOAuth(ctx, failedMainSpec));
     const providerFailure = message?.stopReason === "error"
       && (codexRejected || isRateLimitError(message?.errorMessage) || isProviderOutage(message?.errorMessage) || isAuthError(message?.errorMessage));
-    if (!providerFailure) await orchestrator.restoreMainRouting(ctx);
+    if (!providerFailure) {
+      const refresh = beforeRequestRefreshers.get(orchestrator);
+      if (refresh) await refresh(ctx);
+      else await orchestrator.restoreMainRouting(ctx);
+    }
     // A turn that ended on a question waits for the user: nothing holds it or continues it.
     if (await orchestrator.questions.turnEnded(ctx, message)) return;
     if (message?.stopReason === "error" && isRateLimitError(message?.errorMessage)) {
@@ -959,7 +998,7 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
       if (spec && await handleSubscriptionRouteOutage(orchestrator, ctx, spec, "main")) return;
     }
     if (codexRejected) {
-      if (await recoverCodexCredential(ctx, message?.timestamp)) {
+      if (await recoverCodexCredential(ctx, message?.timestamp, mainSpecOf(message, ctx))) {
         notice(ctx, "The ChatGPT login was rejected and has been renewed; continuing.", "info");
         orchestrator.queueContinuation("[PI-PI] The ChatGPT login was renewed after a rejected request. Continue the current request.");
       }

@@ -114,6 +114,22 @@ describe("registerQuickAgent", () => {
     expect(mocks.refreshCopilotOAuthToken).not.toHaveBeenCalled();
   });
 
+  it("recaptures and re-resolves after a rejected ChatGPT refresh", async () => {
+    writeProjectConfig({ model: "gpt/luna", thinking: "off" });
+    const models = [
+      { provider: "openai-codex", id: "gpt-6-luna" },
+      { provider: "pp-flant-openai", id: "gpt-6-luna" },
+    ];
+    mocks.refreshCodexOAuthToken.mockImplementationOnce(async () => {
+      models.splice(0, 1);
+      return null;
+    });
+    const pi = makePi();
+    registerQuickAgent(pi as any, "quick");
+    await pi.handlers.get("session_start")!({}, makeCtx(models));
+    expect(pi.setModel).toHaveBeenCalledWith({ provider: "pp-flant-openai", id: "gpt-6-luna" });
+  });
+
   it("prints the model and exits without a request when only asked to check", async () => {
     writeProjectConfig({ model: "zai/glm-5-air", thinking: "off" });
     const pi = makePi();

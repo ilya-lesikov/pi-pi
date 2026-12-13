@@ -344,7 +344,8 @@ export class Orchestrator {
     const model = (ctx as any).modelRegistry?.find?.(provider, id)
       ?? (ctx as any).modelRegistry?.getAvailable?.().find((entry: any) => entry.provider === provider && entry.id === id);
     if (!model || typeof (this.pi as any).setModel !== "function") return false;
-    await (this.pi as any).setModel(model);
+    const switched = await (this.pi as any).setModel(model);
+    if (switched === false) return false;
     if (typeof (this.pi as any).setThinkingLevel === "function") {
       await (this.pi as any).setThinkingLevel(thinking);
     }
@@ -358,21 +359,24 @@ export class Orchestrator {
    * the model pi-pi last routed it to is moved; anything else is the user's
    * own /model pick.
    */
-  async restoreMainRouting(ctx: ExtensionContext): Promise<void> {
+  async restoreMainRouting(ctx: ExtensionContext): Promise<boolean> {
     const main = this.config?.agents?.main;
-    if (!main || !this.routedMainSpec) return;
+    if (!main || !this.routedMainSpec) return true;
     const live = ctx.model?.provider && ctx.model?.id ? `${ctx.model.provider}/${ctx.model.id}` : "";
-    if (live !== this.routedMainSpec) return;
+    if (live !== this.routedMainSpec) return true;
     const target = resolveSpec(main.model);
-    if (!target || target === live) return;
+    if (!target) return false;
+    if (target === live) return true;
     try {
-      if (await this.switchModel(ctx, target, main.thinking)) {
-        this.routedMainSpec = target;
-        for (const [key, moved] of this.pausedMainRoutes) if (moved.to === live) this.pausedMainRoutes.delete(key);
-        getLogger().info({ s: "model", from: live, to: target }, "re-routed the main model");
-        notice(ctx, `Routing changed; switched to ${target}.`, "info");
-      }
-    } catch {}
+      if (!await this.switchModel(ctx, target, main.thinking)) return false;
+      this.routedMainSpec = target;
+      for (const [key, moved] of this.pausedMainRoutes) if (moved.to === live) this.pausedMainRoutes.delete(key);
+      getLogger().info({ s: "model", from: live, to: target }, "re-routed the main model");
+      notice(ctx, `Routing changed; switched to ${target}.`, "info");
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   updateStatus(ctx: any): void {

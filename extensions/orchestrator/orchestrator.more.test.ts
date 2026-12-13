@@ -113,7 +113,10 @@ describe("Orchestrator — switching models", () => {
     expect(pi.setModel).not.toHaveBeenCalled();
     orchestrator.routedMainSpec = SUB;
     pi.setModel.mockRejectedValueOnce(new Error("down"));
-    await orchestrator.restoreMainRouting(ctxOn(SUB));
+    expect(await orchestrator.restoreMainRouting(ctxOn(SUB))).toBe(false);
+    expect(orchestrator.routedMainSpec).toBe(SUB);
+    pi.setModel.mockResolvedValueOnce(false);
+    expect(await orchestrator.restoreMainRouting(ctxOn(SUB))).toBe(false);
     expect(orchestrator.routedMainSpec).toBe(SUB);
   });
 
@@ -123,7 +126,7 @@ describe("Orchestrator — switching models", () => {
     expect(orchestrator.mainModelInfo().label).toBe("Claude Opus");
     orchestrator.routedMainSpec = SUB;
     expect(orchestrator.mainModelInfo(ctxOn(SUB)).spec).toBe(SUB);
-    expect(orchestrator.mainModelInfo(ctxOn("zai/glm-5.3")).label).toBe("glm-5.3");
+    expect(orchestrator.mainModelInfo(ctxOn("zai/glm-5.3")).label).toBe("GLM Flagship");
     expect(orchestrator.mainAgentConfig()).toEqual({ model: "claude/opus", thinking: "high" });
   });
 });
