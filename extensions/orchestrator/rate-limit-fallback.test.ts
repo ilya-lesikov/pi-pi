@@ -16,6 +16,7 @@ import {
   isRateLimitError,
   claimWorkerTakeover,
   retryHintMs,
+  recordProviderResponse,
   takeOverMainRateLimit,
   takeOverWorkerRateLimit,
   takenOverByFallback,
@@ -132,6 +133,25 @@ describe("pause-based rate-limit fallback", () => {
     expect(retryHintMs("Retry-After=30s")).toBe(30_000);
     expect(retryHintMs("HTTP 429 too many requests")).toBeNull();
     expect(retryHintMs(undefined)).toBeNull();
+  });
+
+  it("reads the wait from the rate limit the host reported while it is the latest response", () => {
+    const now = 1_700_000_000_000;
+    recordProviderResponse({ status: 429, headers: { "retry-after": "90" } }, now);
+    expect(retryHintMs("HTTP 429 too many requests", now + 1000)).toBe(90_000);
+    expect(retryHintMs("retry-after: 120", now + 1000)).toBe(90_000);
+    recordProviderResponse({ status: 429, headers: { "retry-after": new Date(now + 30_000).toUTCString() } }, now);
+    expect(retryHintMs("HTTP 429", now)).toBe(30_000);
+    // Nothing in the headers: the message is all there is.
+    recordProviderResponse({ status: 429, headers: {} }, now);
+    expect(retryHintMs("retry-after: 120", now)).toBe(120_000);
+    expect(retryHintMs("HTTP 429", now)).toBeNull();
+    // A response that answered, a retried request included, ends the rate limit's say.
+    recordProviderResponse({ status: 429, headers: { "retry-after": "90" } }, now);
+    recordProviderResponse({ status: 200, headers: {} }, now + 1);
+    expect(retryHintMs("HTTP 429", now + 2)).toBeNull();
+    recordProviderResponse({ status: 429, headers: { "retry-after": "90" } }, now);
+    expect(retryHintMs("retry-after: 120", now + 61_000)).toBe(120_000);
   });
 
   it("pauses for exactly as long as the provider asked", async () => {

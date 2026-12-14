@@ -17,16 +17,16 @@ describe("stock pi contract — the retry predicate", () => {
   });
 
   it.runIf(pi)("still does not recognize the status pi-pi adds, so the patch is still needed", () => {
-    const patterns = block(pi!, "var RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([");
-    expect(patterns).toContain('"429"');
-    expect(patterns).not.toContain('"499"');
+    const patterns = block(pi!, "RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([");
+    expect(patterns).toMatch(/\b429\b/);
+    expect(patterns).not.toMatch(/\b499\b/);
   });
 
   // The patch adds to pi's answer, so it must not resurrect what pi refuses
   // outright. It mirrors this list; a marker added here and not there is a
   // spent quota retried until the attempts run out.
   it.runIf(pi)("still refuses a spent quota with the markers the patch mirrors", () => {
-    const patterns = block(pi!, "var NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([");
+    const patterns = block(pi!, "NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([");
     for (const marker of ["GoUsageLimitError", "FreeUsageLimitError", "available balance", "insufficient_quota", "out of budget", "quota exceeded", "billing"]) {
       expect(patterns, `pi refuses ${marker}; provider-retry.ts must too`).toContain(marker);
       expect(isUnrecognizedTransportError(`499 status code: ${marker}`)).toBe(false);

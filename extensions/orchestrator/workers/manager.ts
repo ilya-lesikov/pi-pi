@@ -1,4 +1,4 @@
-import { ACTIVE_STATUSES, type WorkerUsage, type WorkerEvent, type WorkerRecord, type WorkerResult, type WorkerSession, type WorkerSessionFactory, type WorkerSessionHooks, type WorkerSpawnSpec, type WorkerStatus } from "./types.js";
+import { ACTIVE_STATUSES, type WorkerUsage, type WorkerUsageSource, type WorkerEvent, type WorkerRecord, type WorkerResult, type WorkerSession, type WorkerSessionFactory, type WorkerSessionHooks, type WorkerSpawnSpec, type WorkerStatus } from "./types.js";
 
 export interface WorkerManagerOptions {
   createSession: WorkerSessionFactory;
@@ -16,6 +16,8 @@ export interface WorkerManagerOptions {
   tickMs?: number;
   /** Every message a worker's session finishes, including after a stop was asked for. */
   onMessage?: (record: WorkerRecord, message: unknown) => void;
+  /** Each assistant reply's usage, with the model that produced it, for the host's own accounting. */
+  onUsage?: (record: WorkerRecord, source: WorkerUsageSource) => void;
   /** Finished records kept for inspection and resume. */
   retainMs?: number;
   retainMax?: number;
@@ -488,7 +490,7 @@ export class WorkerManager {
         record.turns++;
         this.touch(record);
       },
-      onUsage: (usage) => {
+      onUsage: (usage, source) => {
         if (!current()) return;
         for (const total of [record.usage, record.runUsage]) {
           total.input += usage.input ?? 0;
@@ -497,6 +499,7 @@ export class WorkerManager {
           total.cacheWrite += usage.cacheWrite ?? 0;
           total.cost += usage.cost ?? 0;
         }
+        if (source) this.options.onUsage?.(record, source);
       },
       onText: (text) => {
         if (!current()) return;

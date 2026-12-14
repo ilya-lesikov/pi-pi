@@ -1108,6 +1108,35 @@ describe("session-first core", () => {
     await emit(pi, "session_shutdown", {}, ctx);
   });
 
+  // Since pi 1.2 the host starts a run from a custom message through the same
+  // before_agent_start as a prompt, which must not read as the user stepping in.
+  it("keeps the continuation state when a custom message, not the user, starts the run", async () => {
+    const pi = makePi();
+    const orchestrator = new Orchestrator(pi);
+    orchestrator.cwd = "/tmp/project";
+    orchestrator.config = normalizeConfigDurations(getDefaultConfig());
+    registerEventHandlers(orchestrator);
+    const ctx = { cwd: orchestrator.cwd, model: { provider: "test", id: "model" }, ui: { notify: vi.fn() } };
+    orchestrator.continuationCount = 2;
+    orchestrator.objectiveContinuationCount = 1;
+    orchestrator.continuationHalted = true;
+    const generation = orchestrator.continuationGeneration;
+    orchestrator.queueContinuation("[PI-PI] queued");
+
+    const result = await emitForResult(pi, "before_agent_start", { messageType: "custom", message: { customType: "pp-continuation", content: "continue" } }, ctx);
+
+    expect(result?.systemPrompt).toContain("<identity>");
+    expect(orchestrator.continuationCount).toBe(2);
+    expect(orchestrator.objectiveContinuationCount).toBe(1);
+    expect(orchestrator.continuationHalted).toBe(true);
+    expect(orchestrator.continuationGeneration).toBe(generation);
+    expect(orchestrator.pendingContinuations.size).toBe(1);
+
+    await emit(pi, "before_agent_start", { messageType: "user", prompt: "New user request" }, ctx);
+    expect(orchestrator.continuationCount).toBe(0);
+    await emit(pi, "session_shutdown", {}, ctx);
+  });
+
   it("nudges past a check-in its own model calls optional and leaves a blocking one standing", async () => {
     const pi = makePi();
     const orchestrator = new Orchestrator(pi);

@@ -21,7 +21,7 @@ vi.mock("node:child_process", () => ({ execFile: execFileMock }));
 const theme = { fg: (_color: string, text: string) => text } as any;
 const footerData = { getGitBranch: () => "main" } as any;
 
-function render(width = 200, branch: string | null = "main"): string[] {
+function render(width = 200, branch: string | null = "main"): readonly string[] {
   const footer = createCustomFooter({ requestRender: () => {} } as any, theme, footerData, () => branch);
   try {
     return footer.render(width);

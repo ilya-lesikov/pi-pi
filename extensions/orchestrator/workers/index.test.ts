@@ -130,6 +130,20 @@ describe("createWorkers", () => {
     expect(hooks.childExtension).toHaveBeenCalledWith("child-pi");
   });
 
+  it("puts each worker reply's usage on the root session's bill", async () => {
+    const { factory, sessions } = fakeFactory();
+    const appendUsage = vi.fn();
+    const base = orchestrator();
+    const { orchestrator: orch } = orchestrator({ pi: { ...base.orchestrator.pi, appendUsage } });
+    const { manager } = createWorkers(orch, workerHooks(), factory);
+    manager.spawn(spec());
+    await flush();
+    const usage = { input: 10, output: 5, cacheRead: 2, cacheWrite: 1, totalTokens: 18, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.5 } };
+    sessions[0]!.hooks.onUsage({ input: 10, cost: 0.5 }, { provider: "p", model: "m", usage });
+    expect(appendUsage).toHaveBeenCalledWith({ kind: "subagent", provider: "p", model: "m", usage, note: "explore" });
+    expect(manager.list()[0]!.usage.cost).toBe(0.5);
+  });
+
   it("limits concurrency to the configured maximum", async () => {
     const { factory } = fakeFactory();
     const { orchestrator: orch } = orchestrator();

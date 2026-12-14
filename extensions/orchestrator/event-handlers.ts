@@ -25,7 +25,7 @@ import { registerImageShrink } from "./image-shrink.js";
 import { checkDuplicateExtensions } from "./duplicate-extension-guard.js";
 import { ensureProvisionDirOnPath, ensureServerForFile, provisionEagerTools } from "./provision/session.js";
 import { installConsoleGuard } from "./console-guard.js";
-import { claimWorkerTakeover, clearAllPauses, demoteUnusableSubscription, handleMainAuthFailure, handleMainRateLimit, handleMainRefusal, handleSubagentAuthFailure, handleSubagentRateLimit, handleSubscriptionRouteOutage, isAuthError, isModelRefusal, isPolicyBlockError, isRateLimitError, retryHintMs, takeOverMainRateLimit, takeOverWorkerRateLimit, takenOverByFallback } from "./rate-limit-fallback.js";
+import { claimWorkerTakeover, clearAllPauses, demoteUnusableSubscription, handleMainAuthFailure, handleMainRateLimit, handleMainRefusal, handleSubagentAuthFailure, handleSubagentRateLimit, handleSubscriptionRouteOutage, isAuthError, isModelRefusal, isPolicyBlockError, isRateLimitError, recordProviderResponse, retryHintMs, takeOverMainRateLimit, takeOverWorkerRateLimit, takenOverByFallback } from "./rate-limit-fallback.js";
 import { adjudicateCheckIn, adjudicateContinuation } from "./continuation-adjudicator.js";
 import { registerTasks } from "./tasks/index.js";
 import { registerBashGuard } from "./bash-guard.js";
@@ -145,6 +145,11 @@ function mainSpecOf(message: any, ctx: any): string {
   const provider = message?.provider ?? ctx?.model?.provider;
   const id = message?.model ?? ctx?.model?.id;
   return provider && id ? `${provider}/${id}` : "";
+}
+
+/** Whether a `before_agent_start` event starts from a prompt; hosts before pi 1.2 never reported otherwise. */
+function isUserPrompt(event: any): boolean {
+  return event?.messageType === undefined || event.messageType === "user";
 }
 
 function resetRequestActivity(orchestrator: Orchestrator): void {
@@ -468,6 +473,8 @@ export function registerWorkerExtension(orchestrator: Orchestrator, pi: Extensio
   const cwd = orchestrator.cwd;
   const config = orchestrator.config;
   registerBillingHook(pi);
+  // The worker's own rate-limit fallback reads the Retry-After this keeps.
+  pi.on("after_provider_response", (event: any) => recordProviderResponse(event));
   registerCbmTools(pi, cwd);
   registerExaTools(pi);
   registerAstSearchTool(pi, cwd);
@@ -657,6 +664,7 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
   registerNotices(pi);
   registerTracing(pi);
   registerBillingHook(pi);
+  pi.on("after_provider_response", (event: any) => recordProviderResponse(event));
   registerLazyProvisioning(pi);
   registerLifecycle(orchestrator);
   registerPromptcap(orchestrator);
@@ -800,7 +808,10 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
         return { systemPrompt: "This is an obsolete automatic continuation superseded by newer user input. Take no actions and respond only: Superseded." };
       }
     } else {
-      orchestrator.resetContinuation();
+      // Only a prompt the user wrote is new input. A run pi starts from a custom
+      // message (a hidden continuation, a worker result) also fires this event,
+      // and must leave the continuation state it is part of alone.
+      if (isUserPrompt(event)) orchestrator.resetContinuation();
       resetRequestActivity(orchestrator);
       orchestrator.workerHold.touch();
     }
