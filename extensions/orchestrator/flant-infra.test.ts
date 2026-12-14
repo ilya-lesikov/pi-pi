@@ -157,10 +157,31 @@ describe("flant-infra", () => {
 
     mod.registerFlantProviders(pi, ["gpt-5"], {});
 
-    expect(registered.get("pp-flant-openai").models[0].compat).toMatchObject({
+    const compat = registered.get("pp-flant-openai").models[0].compat;
+    expect(compat).toMatchObject({
       sendSessionAffinityHeaders: true,
       sessionAffinityFormat: "openrouter",
+      openRouterRouting: { allow_fallbacks: false },
     });
+  });
+
+  it("routes every gateway model to the maker of the OpenRouter id it maps to", async () => {
+    const dir = makeTempDir();
+    process.env.LLM_API_KEY = "llm-gateway-key";
+    try {
+      const mod = await loadFlantInfraModule(dir);
+      const registered = new Map<string, any>();
+      const pi = { registerProvider: vi.fn((name: string, config: unknown) => registered.set(name, config)), unregisterProvider: vi.fn() } as any;
+      mod.registerFlantProviders(pi, ["kimi-k3.1-pro", "minimax-m4", "z-ai/glm-5.4-official", "qwen3.8-flash", "gpt-6-astra"], {});
+      const routing = (id: string) => registered.get("pp-flant-openai").models.find((m: any) => m.id === id).compat.openRouterRouting;
+      expect(routing("kimi-k3.1-pro")).toEqual({ only: ["moonshotai"], allow_fallbacks: false });
+      expect(routing("minimax-m4")).toEqual({ only: ["minimax"], allow_fallbacks: false });
+      expect(routing("z-ai/glm-5.4-official")).toEqual({ only: ["z-ai"], allow_fallbacks: false });
+      expect(routing("qwen3.8-flash")).toEqual({ only: ["qwen"], allow_fallbacks: false });
+      expect(routing("gpt-6-astra")).toEqual({ only: ["openai"], allow_fallbacks: false });
+    } finally {
+      delete process.env.LLM_API_KEY;
+    }
   });
 
   it("registers regular providers with the resolved gateway key", async () => {

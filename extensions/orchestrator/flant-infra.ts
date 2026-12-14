@@ -4,6 +4,7 @@ import { join } from "node:path";
 import lockfile from "proper-lockfile";
 import * as piAiOAuth from "@earendil-works/pi-ai/oauth";
 import { getModel, getModels } from "@earendil-works/pi-ai/compat";
+import type { OpenRouterRouting } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
 /** The chat member of pi's model config union: every model pi-pi registers is a chat model. */
@@ -1237,6 +1238,18 @@ export function isClaudeSubInUse(settings: RoutingSettings, pinnedSpecs: string[
 const SESSION_AFFINITY_COMPAT = { sendSessionAffinityHeaders: true, sessionAffinityFormat: "openrouter" } as const;
 
 /**
+ * OpenRouter serves one model name from dozens of upstreams, and the gateway
+ * was verified to forward this field to it: routed, Kimi answers from its own
+ * maker; unrouted, from a reseller. Pin the model's maker and forbid a fallback
+ * upstream, so the session header has one deployment to stick to. The maker is
+ * the namespace of the OpenRouter id the model already maps to.
+ */
+function gatewayRoutingFor(modelId: string): OpenRouterRouting {
+  const maker = mapFlantToOpenRouterId(modelId)?.split("/")[0];
+  return { allow_fallbacks: false, ...(maker ? { only: [maker] } : {}) };
+}
+
+/**
  * The window assumed for a model whose metadata declares none.
  *
  * It is a guess, and an unlucky one to be wrong about downwards: a model whose
@@ -1372,7 +1385,7 @@ export function registerFlantProviders(
       models: openaiModels.map((m) => {
         const config = buildProviderModelConfig(m, metadata);
         noteFallbackWindow(m, metadata[m], config.contextWindow ?? 0);
-        return { ...config, compat: { ...SESSION_AFFINITY_COMPAT } };
+        return { ...config, compat: { ...SESSION_AFFINITY_COMPAT, openRouterRouting: gatewayRoutingFor(m) } };
       }),
     });
   }
