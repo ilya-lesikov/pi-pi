@@ -32,6 +32,7 @@ import { adjudicateCheckIn, adjudicateContinuation, runningChildThreads } from "
 import { registerTasks } from "./tasks/index.js";
 import { registerSchedulerReminder } from "./workers/scheduler.js";
 import { registerBashGuard } from "./bash-guard.js";
+import { registerMainVirtualModel } from "./routing-virtual.js";
 import { registerBbBridge } from "./bb-bridge.js";
 import { registerAskUser, registerConfirm } from "./ask/index.js";
 import { registerQuestionHooks } from "./ask/deferred.js";
@@ -881,6 +882,8 @@ export function registerEventHandlers(orchestrator: Orchestrator): void {
       forgetMissingCbmBin();
       registerFeatureToolsAndAgents(orchestrator);
     });
+    // A host without virtual models keeps the physical-model switching in the fallback.
+    if (typeof pi.registerVirtualModel === "function") registerMainVirtualModel(pi, orchestrator);
     // A model pi was started with wins over the configured main model: an app
     // that picked one (bb's model menu, a script) expects to get it.
     if (!orchestrator.keepCliModel() && !await orchestrator.applyMainAgent(ctx)) {

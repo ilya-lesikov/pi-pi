@@ -1,6 +1,7 @@
 import type { Orchestrator } from "./orchestrator.js";
 import { CODEX_PROVIDER, OPENAI_OAUTH_PROVIDER, forceRefreshCodexOAuthToken, isClaudeSubInUse, loadRoutingSettings, probeSubscriptionCleared, reviveSubscriptionCredential } from "./flant-infra.js";
 import { LLM_API_PROVIDER, clearPauses, describePauseKey, isSlotRef, pinnedRoleSpecs, getPause, isPaused, nextPauseMs, pause, pauseKeyForSpec, refusalFallbackSpec, resolveSpec, routeOfConcrete, routePauseKey, splitSpec, unpause, slotRefOfSpec, type Pause } from "./routing.js";
+import { VIRTUAL_SPEC } from "./routing-virtual.js";
 import { isSubscriptionRouted } from "./usage-tracker.js";
 import { getLogger } from "./log.js";
 import { notice } from "./notices.js";
@@ -232,6 +233,28 @@ async function pauseAndReroute(
       for (const action of orchestrator.pendingModelSwitches) if (mainMoves.has(action)) settledMoves.add(action);
       return true;
     };
+    // On pi-pi's virtual model the pause alone moves the session: the next
+    // request resolves the configured main model afresh and skips the paused
+    // route, and goes back to it once the pause lifts. Nothing to switch. The
+    // live model names no provider, so the pause that matters is the failed
+    // request's own.
+    if (current === VIRTUAL_SPEC) {
+      if (!isPaused(key)) {
+        // The pause ran out while this was parked, and its expiry found nothing
+        // of this move's to resume: a request taken from pi's retry for it
+        // resumes here.
+        if (owedRequests.has(move) && resume()) orchestrator.queueContinuation("[PI-PI] The provider limit cleared. Continue the current request.");
+        return;
+      }
+      // A run left open would go on to anything already queued, on the route
+      // that is paused, so it ends here and the continuation below reopens it.
+      if (inRunMoves.has(move)) try { switchCtx.abort?.(); } catch {}
+      orchestrator.mainStatus?.pause(`Rate-limited • waiting until ${formatUntil(entry)}`, entry.until ?? undefined);
+      const paid = splitSpec(resolveSpec(orchestrator.config.agents.main.model) ?? "")?.provider === LLM_API_PROVIDER ? " (paid)" : "";
+      notice(switchCtx, `${trigger}; the next request goes to ${resolveSpec(orchestrator.config.agents.main.model) ?? "another model"}${paid} until ${formatUntil(entry)}.${recovery}`, "warning");
+      if (resume() && !(inRunMoves.has(move) && orchestrator.continueInRun(switchCtx, ROUTING_CHANGED, true))) orchestrator.queueContinuation(ROUTING_CHANGED);
+      return;
+    }
     if (!isPausedFor(current)) {
       // The pause ran out while this was parked, and its expiry found nothing
       // of this move's to resume: a request taken from pi's retry for it

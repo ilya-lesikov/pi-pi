@@ -22,6 +22,7 @@ import {
   takenOverByFallback,
 } from "./rate-limit-fallback.js";
 import { clearPauses, forgetLastGood, getPause, isPaused, listPauses, pause, refusalFallbackSpec, resolveSpec, setCatalog } from "./routing.js";
+import { VIRTUAL_SPEC } from "./routing-virtual.js";
 import { getAgentDefinition } from "./agents/registry.js";
 
 vi.mock("./flant-infra.js", async (original) => ({
@@ -189,6 +190,31 @@ describe("pause-based rate-limit fallback", () => {
     expect(orchestrator.pausedMainRoutes.get("claude-sub")).toMatchObject({ from: SUB, to: SUB, resume: true });
     expect(pi.sendUserMessage).not.toHaveBeenCalled();
     expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Waiting until"), "warning");
+  });
+
+  // On the virtual model the pause alone moves the session: no switch to
+  // make, and the next request routes around the paused provider itself.
+  it("on the virtual model, pauses and resumes the request without a model switch", async () => {
+    setCatalog([SUB, COPILOT_OPUS]);
+    const pi = makePi();
+    const orchestrator = makeOrchestrator(pi);
+    orchestrator.routedMainSpec = VIRTUAL_SPEC;
+    orchestrator.switchModel = vi.fn(async () => true);
+    // A main-session failure is handled at turn_end, with the session idle and
+    // no live run to carry the request on inside.
+    const ctx = idleCtxOn(VIRTUAL_SPEC);
+    orchestrator.lastCtx = ctx;
+    await handleMainRateLimit(orchestrator, ctx, SUB);
+    expect(pauseKeys()).toEqual(["claude-sub"]);
+    expect(orchestrator.switchModel).not.toHaveBeenCalled();
+    expect(orchestrator.routedMainSpec).toBe(VIRTUAL_SPEC);
+    expect(orchestrator.pendingModelSwitches).toEqual([]);
+    // What the next request will run on, since the configured slot's first provider is paused.
+    expect(resolveSpec(orchestrator.config.agents.main.model)).toBe(COPILOT_OPUS);
+    // The stopped request is carried on the usual way, once the turn has ended.
+    expect(pi.sendUserMessage).toHaveBeenCalledTimes(1);
+    expect(pi.sendUserMessage.mock.calls[0][0]).toMatch(/Provider routing changed|provider limit cleared/);
+    expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("the next request goes to"), "warning");
   });
 
   it("switches to Copilot and queues continuation when it serves the slot", async () => {

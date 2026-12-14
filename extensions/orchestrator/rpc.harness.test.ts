@@ -109,7 +109,8 @@ describe.skipIf(!existsSync(PI))("pi-pi over pi's RPC mode", { timeout: 60_000 }
     await new Promise((resolve) => setTimeout(resolve, 1500));
     run.send({ id: "state", type: "get_state" });
     const state = await run.waitFor((event) => event.type === "response" && event.id === "state");
-    expect(state.data.model).toMatchObject({ provider: "pp-fake", id: "scripted" });
+    // The session runs on pi-pi's virtual model, which sends each request to the configured one.
+    expect(state.data.model).toMatchObject({ provider: "pi-pi", id: "main" });
     expect(state.data.thinkingLevel).toBe("minimal");
     await run.close();
   });

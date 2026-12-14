@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { cliModelRequest } from "./cli-model.js";
 import type { NormalizedPiPiConfig, PoolEntry, PoolKey } from "./config.js";
 import { configureRouting, describeRef, describeSpec, isPaused, resolveRef, resolveSpec, routePauseKey, type ModelDescription } from "./routing.js";
+import { VIRTUAL_SPEC } from "./routing-virtual.js";
 import { setProbeRoutePolicy } from "./flant-infra.js";
 import { createExploreAgent } from "./agents/explore.js";
 import { createLibrarianAgent } from "./agents/librarian.js";
@@ -140,6 +141,8 @@ export class Orchestrator {
    * restoreMainRouting, which only moves a session still on routedMainSpec.)
    */
   mainPickedByHand = false;
+  /** Whether the host has pi-pi's virtual main model, so the session runs on it. */
+  virtualMain = false;
   private agentRegistrationSignature = "";
   subSwitchBackTimer: ReturnType<typeof setTimeout> | null = null;
   /** Expiry timers of the timed routing pauses, keyed by pause. */
@@ -456,18 +459,22 @@ export class Orchestrator {
   async applyMainAgent(ctx: ExtensionContext): Promise<boolean> {
     const main = this.config?.agents?.main;
     if (!main) return false;
-    const resolution = resolveRef(main.model);
-    if (!resolution.spec) {
-      getLogger().warn({ s: "model", ref: main.model, steps: resolution.steps }, "the main model resolves to nothing");
+    const resolution = resolveRef(main.model).spec;
+    if (!resolution) {
+      getLogger().warn({ s: "model", ref: main.model }, "the main model resolves to nothing");
       return false;
     }
     try {
-      if (!await this.switchModel(ctx, resolution.spec, main.thinking)) return false;
+      // The session runs on pi-pi's virtual model, which resolves the
+      // configured main model before every request; a route the fallback
+      // paused is skipped without a model switch, and the session is back
+      // on it once the pause lifts. Without one, the physical model serves.
+      if (!await this.switchModel(ctx, this.virtualMain ? VIRTUAL_SPEC : resolution, main.thinking)) return false;
       // Recorded ONLY here and by re-routing: these are the places pi-pi routes
       // the session from the configured main model. Recording it for every
       // switch would also claim a pause's restore of a model the user picked by
       // hand, and re-resolving would then overwrite that choice.
-      this.routedMainSpec = resolution.spec;
+      this.routedMainSpec = this.virtualMain ? VIRTUAL_SPEC : resolution;
       return true;
     } catch {
       return false;
@@ -478,6 +485,6 @@ export class Orchestrator {
   mainModelInfo(ctx?: any): ModelDescription {
     const live = ctx?.model?.provider && ctx?.model?.id ? `${ctx.model.provider}/${ctx.model.id}` : "";
     if (!live) return describeRef(this.config.agents.main.model);
-    return this.routedMainSpec === live ? describeRef(this.config.agents.main.model) : describeSpec(live);
+    return this.routedMainSpec === live || live === VIRTUAL_SPEC ? describeRef(this.config.agents.main.model) : describeSpec(live);
   }
 }
