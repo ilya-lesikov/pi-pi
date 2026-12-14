@@ -304,6 +304,13 @@ export function registerLoadSkill(pi: ExtensionAPI, orchestrator: Pick<Orchestra
     // together with the rule that makes them triggers.
     description: "Load specialized guidance by name. The names and each one's WHEN-to-load description are in the <skills> catalog in your prompt. Skill documents are stateless, reloadable, and searchable in session history.",
     parameters: Type.Object({ name: Type.String({ description: "Skill name from the available-skills catalog." }) }),
+    outputSchema: Type.Object({
+      name: Type.String(),
+      source: Type.String({ description: "Where the skill was loaded from, such as its layer." }),
+      path: Type.String({ description: "File the skill document was read from." }),
+      alias: Type.Optional(Type.String({ description: "The name it was requested by, when it differs from the skill's own." })),
+    }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
     async execute(_id, params) {
       try {
         const set = currentSkillSet(orchestrator);
@@ -313,10 +320,8 @@ export function registerLoadSkill(pi: ExtensionAPI, orchestrator: Pick<Orchestra
         const refusal = subagent ? shareRefusal(set, params.name) : undefined;
         if (refusal) throw new Error(refusal);
         const loaded = loadSkill(set, params.name);
-        return {
-          content: [{ type: "text" as const, text: loaded.document }],
-          details: { name: loaded.skill.name, source: loaded.skill.layer, path: loaded.skill.base.filePath, ...(loaded.alias ? { alias: loaded.alias } : {}) },
-        };
+        const details = { name: loaded.skill.name, source: loaded.skill.layer, path: loaded.skill.base.filePath, ...(loaded.alias ? { alias: loaded.alias } : {}) };
+        return { content: [{ type: "text" as const, text: loaded.document }], structuredContent: { ...details } as any, details };
       } catch (error: any) {
         return { content: [{ type: "text" as const, text: error?.message ?? String(error) }], details: undefined, isError: true };
       }

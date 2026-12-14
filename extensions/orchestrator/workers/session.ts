@@ -355,6 +355,7 @@ function registerChildTools(pi: ExtensionAPI, spec: WorkerSpawnSpec, hooks: Work
       ...(findings ? { findings: Type.Array(findingSchema) } : {}),
       open_questions: Type.Optional(Type.Array(Type.String())),
     }) as any,
+    outputSchema: Type.Object({ status: Type.Union([Type.Literal("done"), Type.Literal("partial"), Type.Literal("blocked")]) }),
     async execute(_id: string, params: any) {
       const result: WorkerResult = {
         status: params.status,
@@ -364,7 +365,7 @@ function registerChildTools(pi: ExtensionAPI, spec: WorkerSpawnSpec, hooks: Work
         ...(Array.isArray(params.open_questions) && params.open_questions.length ? { openQuestions: params.open_questions } : {}),
       };
       hooks.submitResult(result);
-      return { content: [{ type: "text" as const, text: "Result delivered. End your turn now." }], details: undefined, terminate: true };
+      return { content: [{ type: "text" as const, text: "Result delivered. End your turn now." }], structuredContent: { status: result.status } as any, details: undefined, terminate: true };
     },
   } as ToolDefinition<any, any>);
   pi.registerTool({
@@ -372,9 +373,10 @@ function registerChildTools(pi: ExtensionAPI, spec: WorkerSpawnSpec, hooks: Work
     label: "Report progress",
     description: "Show a one-line progress note to the user. Does not reach the parent agent and does not wait. Use it at milestones of long work.",
     parameters: Type.Object({ text: Type.String() }),
+    outputSchema: Type.Object({ noted: Type.Boolean() }),
     async execute(_id: string, params: any) {
       hooks.reportProgress(String(params.text ?? "").slice(0, 300));
-      return { content: [{ type: "text" as const, text: "Noted." }], details: undefined };
+      return { content: [{ type: "text" as const, text: "Noted." }], structuredContent: { noted: true } as any, details: undefined };
     },
   } as ToolDefinition<any, any>);
   pi.registerTool({
@@ -382,12 +384,16 @@ function registerChildTools(pi: ExtensionAPI, spec: WorkerSpawnSpec, hooks: Work
     label: "Ask parent",
     description: "Ask the agent that spawned you a question you cannot settle yourself, and wait for its answer. Only for a decision that changes the work; otherwise proceed under the safest reversible reading and say so in your result. Returns the answer, or a note that none came.",
     parameters: Type.Object({ question: Type.String() }),
+    outputSchema: Type.Object({
+      answered: Type.Boolean({ description: "false when no answer came; proceed under the safest reversible reading." }),
+      answer: Type.Optional(Type.String()),
+    }),
     async execute(_id: string, params: any, signal?: AbortSignal) {
       const answer = await hooks.askParent(String(params.question ?? ""), signal);
       const text = answer === undefined
         ? "No answer came. Proceed under the safest reversible reading and record the assumption in your result."
         : `Answer from your parent: ${answer}`;
-      return { content: [{ type: "text" as const, text }], details: undefined };
+      return { content: [{ type: "text" as const, text }], structuredContent: { answered: answer !== undefined, ...(answer !== undefined ? { answer } : {}) } as any, details: undefined };
     },
   } as ToolDefinition<any, any>);
 }

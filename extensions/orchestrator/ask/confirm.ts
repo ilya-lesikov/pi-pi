@@ -31,6 +31,13 @@ const PARAMETERS = Type.Object({
 
 const text = (value: string) => [{ type: "text" as const, text: value }];
 
+/** The decision as it stands when the call returns; the answer itself arrives as the next message. */
+const CONFIRM_OUTPUT = Type.Object({
+  decision: Type.Union([Type.Literal("registered"), Type.Literal("unattended")], { description: "registered: the question opens when the turn ends. unattended: no user, so nothing was asked." }),
+  question: Type.String(),
+  danger: Type.Boolean(),
+});
+
 function resultFor(details: ConfirmDetails) {
   const comment = details.comment ? ` They added: "${details.comment}".` : "";
   switch (details.decision) {
@@ -90,20 +97,23 @@ export function registerConfirm(pi: ExtensionAPI, questions: PendingQuestions): 
     // Registered before the turn's later calls run, so the guard holds them back until the user has answered.
     executionMode: "sequential",
     parameters: PARAMETERS,
+    outputSchema: CONFIRM_OUTPUT,
+    annotations: { readOnlyHint: true, openWorldHint: true },
     async execute(_id, raw, _signal, _onUpdate, ctx) {
       const params = raw as { question?: string; detail?: string; danger?: boolean };
       const question = params.question?.trim();
       if (!question) return { content: text("confirm requires a question"), isError: true, details: { error: "missing question" } };
       const base = { question, danger: params.danger === true };
+      const structured = (decision: "registered" | "unattended") => ({ decision, question, danger: base.danger }) as any;
       if (!ctx.hasUI || !ctx.ui) {
         const details: ConfirmDetails = { ...base, decision: "unattended" };
-        return { content: text(resultFor(details)), details };
+        return { content: text(resultFor(details)), structuredContent: structured("unattended"), details };
       }
       if (!questions.register({ tool: "confirm", title: questionTitle(question), form: "confirm", present: (target, signal, afterRun) => present(target, base, params.detail, signal, afterRun) })) {
         return { content: text("Not asked: another question is already waiting for the user. End the turn, and ask this one after their answer."), isError: true, details: { error: "a question is already registered" } };
       }
       const details: ConfirmDetails = { ...base, decision: "registered" };
-      return { content: text(resultFor(details)), details };
+      return { content: text(resultFor(details)), structuredContent: structured("registered"), details };
     },
     renderCall(args: any, theme) {
       return new Text(theme.fg("toolTitle", theme.bold("confirm ")) + theme.fg("muted", fitLine(String(args.question ?? ""), 80)), 0, 0);

@@ -33,6 +33,10 @@ function text(value: string, details?: unknown) {
   return { content: [{ type: "text" as const, text: value }], details };
 }
 
+
+/** What a worker control call reports back, typed for scripts that chain them. */
+
+
 export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): void {
   // The types are known only once the session has registered its agents, and
   // the delegation roster in the system prompt lists them in full anyway.
@@ -54,6 +58,12 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
       fork: Type.Optional(Type.Boolean({ description: "Start a twin: a copy of your conversation on your model, for a short follow-up in ground you already covered. task and explore only; prompt is just the task." })),
       notify: Type.Optional(Type.Union([Type.Literal("wake"), Type.Literal("silent")], { description: "\"wake\" (default): its result starts a turn if you are idle. \"silent\": the result waits for your next turn (outside the terminal it arrives in the current one, like \"wake\")." })),
     }),
+    outputSchema: Type.Object({
+      workerId: Type.String({ description: "The new worker's id; pass it to agent_wait, agent_send, agent_status and agent_stop." }),
+      status: Type.String({ description: "running or queued." }),
+      queued: Type.Boolean({ description: "Whether it waits for a concurrency slot." }),
+    }),
+    annotations: { openWorldHint: false },
     async execute(toolCallId, params: any, _signal, _onUpdate, ctx) {
       const manager = host.manager();
       if (!manager) return { ...text("Workers are unavailable: the session is not ready."), isError: true } as any;
@@ -63,11 +73,12 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
       const slots = manager.slots();
       const queued = record.status === "queued" ? " It is queued behind the concurrency limit and starts when a slot frees." : "";
       const message = `Started worker ${record.id} (${spec.type}: ${spec.description}); it is still running.${queued} Its result will arrive as a worker update; keep working.\n${slotsLine(slots)}`;
-      if (!host.paseoCards?.()) return text(message, { id: record.id });
+      const structured = { workerId: record.id, status: record.status, queued: record.status === "queued" } as const;
+      if (!host.paseoCards?.()) return { ...text(message, { id: record.id }), structuredContent: structured };
       // Paseo follows the file named on an "Output file:" line, and needs the
       // worker id and status in the details to keep its card up to date.
       const file = host.transcriptFile?.(record.id);
-      return text(`${message}${file ? `\nOutput file: ${file}` : ""}`, { id: record.id, agentId: record.id, status: paseoStatus(record.status), displayName: spec.type, description: spec.description });
+      return { ...text(`${message}${file ? `\nOutput file: ${file}` : ""}`, { id: record.id, agentId: record.id, status: paseoStatus(record.status), displayName: spec.type, description: spec.description }), structuredContent: structured };
     },
   });
 
@@ -78,6 +89,10 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
     parameters: Type.Object({
       ids: Type.Array(Type.String(), { description: "Worker ids to wait on.", minItems: 1 }),
       timeout_sec: Type.Optional(Type.Number({ description: `Seconds to wait, at most ${WAIT_MAX_SEC} (default ${WAIT_DEFAULT_SEC}).`, minimum: 1, maximum: WAIT_MAX_SEC })),
+    }),
+    outputSchema: Type.Object({
+      kind: Type.Union([Type.Literal("settled"), Type.Literal("question"), Type.Literal("timeout"), Type.Literal("interrupted")]),
+      ids: Type.Array(Type.String()),
     }),
     async execute(_toolCallId, params: any, signal, onUpdate) {
       const manager = host.manager();
@@ -102,7 +117,7 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
       ticker?.unref?.();
       const outcome = await manager.wait(ids, timeoutSec * 1000, signal).finally(() => { if (ticker) clearInterval(ticker); });
       if (outcome.kind === "settled" || outcome.kind === "question") host.consumed(outcome.records, outcome.kind);
-      return text(renderWait(outcome, manager, unknown), { kind: outcome.kind, ids: outcome.records.map((record) => record.id) });
+      return { ...text(renderWait(outcome, manager, unknown), { kind: outcome.kind, ids: outcome.records.map((record) => record.id) }), structuredContent: { kind: outcome.kind, ids: outcome.records.map((record) => record.id) } as any };
     },
   });
 
@@ -114,6 +129,8 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
       id: Type.String({ description: "Worker id." }),
       message: Type.String(),
     }),
+    outputSchema: Type.Object({ outcome: Type.Union([Type.Literal("steered"), Type.Literal("answered"), Type.Literal("queued"), Type.Literal("resumed"), Type.Literal("gone")]) }),
+    annotations: { openWorldHint: false },
     async execute(_toolCallId, params: any) {
       const manager = host.manager();
       if (!manager) return { ...text("Workers are unavailable."), isError: true } as any;
@@ -128,7 +145,7 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
         resumed: `Resumed ${record.id} (was ${was}) with its context intact. Its result will arrive as a worker update.`,
         gone: `${record.id} can no longer take messages (its session was released).`,
       };
-      return { ...text(messages[outcome]), ...(outcome === "gone" ? { isError: true } : {}) } as any;
+      return { ...text(messages[outcome]), structuredContent: { outcome } as any, ...(outcome === "gone" ? { isError: true } : {}) } as any;
     },
   });
 
@@ -137,6 +154,8 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
     label: "Agent status",
     description: "Show workers: with no id, a line per worker with its turn, current step and how long it has been at it, and when the model last produced output; with an id, also the tail of what it is writing or thinking, any pending question, and the full result.",
     parameters: Type.Object({ id: Type.Optional(Type.String()) }),
+    outputSchema: Type.Object({ workers: Type.Array(Type.Object({ id: Type.String(), status: Type.String() })) }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
     async execute(_toolCallId, params: any) {
       const manager = host.manager();
       if (!manager) return { ...text("Workers are unavailable."), isError: true } as any;
@@ -148,7 +167,7 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
       const record = manager.get(params.id);
       if (!record) return { ...text(`No such worker: ${params.id}.`), isError: true } as any;
       if (!ACTIVE_STATUSES.has(record.status)) host.consumed([record]);
-      return text(statusDetail(record, Date.now()));
+      return { ...text(statusDetail(record, Date.now())), structuredContent: { workers: [{ id: record.id, status: record.status }] } as any };
     },
   });
 
@@ -165,6 +184,7 @@ export function registerWorkerTools(pi: ExtensionAPI, host: WorkerToolsHost): vo
       id: Type.String({ description: "Worker id, or \"all\" for every active worker." }),
       mode: Type.Optional(Type.Union([Type.Literal("graceful"), Type.Literal("kill"), Type.Literal("tool")])),
     }),
+    annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false },
     async execute(_toolCallId, params: any) {
       const manager = host.manager();
       if (!manager) return { ...text("Workers are unavailable."), isError: true } as any;

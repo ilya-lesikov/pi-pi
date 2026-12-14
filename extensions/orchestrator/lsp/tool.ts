@@ -76,6 +76,9 @@ const PROMPT_GUIDELINES = [
   "Use lsp for type info, macro-generated symbols, and cross-module navigation. Use rg for simple text search and file discovery — it is faster and needs no server.",
 ];
 
+/** The answer as text; the operations' formats differ too much for one shape to describe them all. */
+const OUTPUT = Type.Object({ text: Type.String({ description: "The operation's result, the same text the model reads." }) });
+
 const PARAMETERS = Type.Object({
   operation: Type.Unsafe<LspOperation>({ type: "string", enum: [...LSP_OPERATIONS], description: "The LSP operation to run" }),
   filePath: Type.Optional(Type.String({ description: "File path relative to project root" })),
@@ -84,7 +87,7 @@ const PARAMETERS = Type.Object({
   query: Type.Optional(Type.String({ description: "Search query (for workspaceSymbol)" })),
 });
 
-const ok = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
+const ok = (text: string) => ({ content: [{ type: "text" as const, text }], structuredContent: { text } as any, details: {} });
 
 function displayPath(manager: LspManager, absolute: string): string {
   const rel = relative(manager.cwd, absolute);
@@ -278,6 +281,8 @@ export function registerLspTool(pi: ExtensionAPI, manager: () => LspManager | nu
     promptSnippet: "Interact with LSP servers for code intelligence: definitions, references, hover, diagnostics, symbols, call hierarchy, code actions",
     promptGuidelines: PROMPT_GUIDELINES,
     parameters: PARAMETERS,
+    outputSchema: OUTPUT,
+    annotations: { readOnlyHint: true, openWorldHint: false },
     async execute(_id, params, signal) {
       const current = manager();
       if (!current) throw new Error("Language servers are not available in this session.");

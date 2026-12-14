@@ -108,19 +108,25 @@ describe("normalizeTavilySearch", () => {
         { title: "T2", url: "http://b", content: "snippet b" },
       ],
     });
-    expect(out).toContain("Answer: The capital is Paris.");
-    expect(out).toContain("Title: T1");
-    expect(out).toContain("URL: http://a");
-    expect(out).toContain("snippet a");
-    expect(out).toContain("Title: T2");
-    expect(out).toContain("snippet b");
+    expect(out.text).toContain("Answer: The capital is Paris.");
+    expect(out.text).toContain("Title: T1");
+    expect(out.text).toContain("URL: http://a");
+    expect(out.text).toContain("snippet a");
+    expect(out.text).toContain("Title: T2");
+    expect(out.text).toContain("snippet b");
+    expect(out.answer).toBe("The capital is Paris.");
+    expect(out.results).toEqual([
+      { title: "T1", url: "http://a", content: "snippet a" },
+      { title: "T2", url: "http://b", content: "snippet b" },
+    ]);
   });
 
   it("prefers raw_content over content and returns a fallback for empty results", () => {
     const out = normalizeTavilySearch({ results: [{ url: "http://a", content: "c", raw_content: "RAW" }] });
-    expect(out).toContain("RAW");
-    expect(out).not.toContain("\nc");
-    expect(normalizeTavilySearch({ results: [] })).toBe("No results found.");
+    expect(out.text).toContain("RAW");
+    expect(out.text).not.toContain("\nc");
+    expect(out.results).toEqual([{ url: "http://a", content: "RAW" }]);
+    expect(normalizeTavilySearch({ results: [] })).toEqual({ text: "No results found.", results: [] });
   });
 });
 
@@ -130,14 +136,16 @@ describe("normalizeTavilyExtract", () => {
       results: [{ url: "http://a", raw_content: "page a body" }],
       failed_results: [{ url: "http://b", error: "timeout" }],
     });
-    expect(out).toContain("URL: http://a");
-    expect(out).toContain("page a body");
-    expect(out).toContain("URL: http://b");
-    expect(out).toContain("Failed to extract: timeout");
+    expect(out.text).toContain("URL: http://a");
+    expect(out.text).toContain("page a body");
+    expect(out.text).toContain("URL: http://b");
+    expect(out.text).toContain("Failed to extract: timeout");
+    expect(out.pages).toEqual([{ url: "http://a", content: "page a body" }]);
+    expect(out.failed).toEqual([{ url: "http://b", error: "timeout" }]);
   });
 
   it("returns a fallback for empty extract", () => {
-    expect(normalizeTavilyExtract({ results: [] })).toBe("No content extracted.");
+    expect(normalizeTavilyExtract({ results: [] })).toEqual({ text: "No content extracted.", pages: [], failed: [] });
   });
 });
 

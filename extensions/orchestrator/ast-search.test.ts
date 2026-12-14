@@ -76,6 +76,14 @@ describe("ast_search execute", () => {
     expect(result.content[0].text).toContain("2 match(es):");
     expect(result.content[0].text).toContain("a.ts:5: const x = 1");
     expect(result.content[0].text).toContain("b.ts:1: y := 2");
+    expect(result.structuredContent).toEqual({
+      count: 2,
+      matches: [
+        { file: "a.ts", line: 5, text: "const x = 1" },
+        { file: "b.ts", line: 1, text: "y := 2" },
+      ],
+    });
+    expect(tool.outputSchema).toBeDefined();
   });
 
   it("reports no matches on empty stdout", async () => {
@@ -85,6 +93,7 @@ describe("ast_search execute", () => {
     const tool = registerAndGetTool(process.cwd());
     const result = await tool.execute("id", { pattern: "$X", path: "." });
     expect(result.content[0].text).toBe("No matches found.");
+    expect(result.structuredContent).toEqual({ matches: [], count: 0 });
   });
 
   it("reports no matches on an empty JSON array", async () => {
