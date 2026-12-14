@@ -84,7 +84,22 @@ function resolveEntries(
   return { entries: Array.isArray(entries) ? entries : undefined, sessionManager };
 }
 
-const text = (body: string) => ({ content: [{ type: "text" as const, text: body }], details: undefined });
+/** The answer as text with the page's hits, when it has them. */
+const RECALL_OUTPUT = Type.Object({
+  text: Type.String({ description: "The entries as text, the same the model reads." }),
+  hits: Type.Optional(Type.Array(Type.Object({
+    index: Type.Number({ description: "Session entry index; pass it back in `expand`." }),
+    role: Type.String(),
+    summary: Type.String(),
+    snippet: Type.Optional(Type.String({ description: "Context around the first matched term, for a query." })),
+  }), { description: "Entries on this page, in session order." })),
+});
+
+const text = (body: string, hits?: readonly SearchHit[]) => ({
+  content: [{ type: "text" as const, text: body }],
+  ...(hits ? { structuredContent: { text: body, hits: hits.map((hit) => ({ index: hit.index, role: hit.role, summary: hit.summary, ...(hit.snippet ? { snippet: hit.snippet } : {}) })) } as any } : {}),
+  details: undefined,
+});
 
 export function registerRecallTools(pi: ExtensionAPI, source?: SessionSource): void {
   pi.registerTool({
@@ -97,6 +112,8 @@ export function registerRecallTools(pi: ExtensionAPI, source?: SessionSource): v
       "vcc_recall: Search history; source defaults to the owning root session. Use source:'current' for this session's history. " +
       "Default scope is the active branch; use scope:'all' for off-branch history. " +
       "expand:[indices] returns those entries in full, bounded and marked where cut.",
+    outputSchema: RECALL_OUTPUT,
+    annotations: { readOnlyHint: true, openWorldHint: false },
     parameters: Type.Object({
       query: Type.Optional(
         Type.String({ description: "Search terms or regex pattern (e.g. 'hook|inject', 'fail.*build'). Multi-word = OR ranked by relevance." }),
@@ -181,7 +198,7 @@ export function registerRecallTools(pi: ExtensionAPI, source?: SessionSource): v
       }
 
       const body = formatRecallOutput(pageHits, query, header) + (footer.length ? "\n" + footer.join("\n") : "");
-      return text(bounded(body, "narrow the query, or expand one entry at a time"));
+      return text(bounded(body, "narrow the query, or expand one entry at a time"), pageHits);
     },
   });
 
@@ -203,6 +220,8 @@ export function registerRecallTools(pi: ExtensionAPI, source?: SessionSource): v
         Type.Union([Type.Literal("root"), Type.Literal("current")], { description: "Session to read: 'root' (default) or 'current'." }),
       ),
     }),
+    outputSchema: Type.Object({ text: Type.String() }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
     async execute(_toolCallId: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
       const found = lookup(ctx, source, params);
       if (typeof found === "string") return text(found);

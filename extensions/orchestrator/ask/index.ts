@@ -116,6 +116,12 @@ function problemWith(item: AskItem, label: string): string | undefined {
 
 const text = (value: string) => [{ type: "text" as const, text: value }];
 
+/** How the question stands when the call returns; answers arrive as the next message. */
+const ASK_OUTPUT = Type.Object({
+  status: Type.Union([Type.Literal("registered"), Type.Literal("unattended")], { description: "registered: the question opens when the turn ends. unattended: no user, so nothing was asked." }),
+  questions: Type.Array(Type.Object({ question: Type.String() })),
+});
+
 function describe(item: AskItem): Pick<AskToolDetails, "question" | "header" | "options" | "recommended"> {
   return { question: item.question, header: item.header?.trim() || undefined, options: normalizeOptions(item.options ?? []), ...(item.recommended ? { recommended: item.recommended } : {}) };
 }
@@ -166,6 +172,8 @@ export function registerAskUser(pi: ExtensionAPI, questions: PendingQuestions): 
     // Registered before the turn's later calls run, so the guard holds them back until the user has answered.
     executionMode: "sequential",
     parameters: PARAMETERS,
+    outputSchema: ASK_OUTPUT,
+    annotations: { readOnlyHint: true, openWorldHint: true },
     prepareArguments,
     async execute(_id, raw, _signal, _onUpdate, ctx) {
       const params = raw as AskParams;
@@ -179,14 +187,14 @@ export function registerAskUser(pi: ExtensionAPI, questions: PendingQuestions): 
       const items: AskItem[] = multi ?? [params as AskItem];
       const problem = items.map((item, i) => problemWith(item, multi ? `Question ${i + 1}` : "The question")).find(Boolean);
       if (problem) return { content: text(`${problem} Nothing was shown to the user; fix the call and ask again.`), isError: true, details: { error: problem } };
-      if (!ctx.hasUI || !ctx.ui) return unattended(items, !!multi);
+      if (!ctx.hasUI || !ctx.ui) return { ...unattended(items, !!multi), structuredContent: { status: "unattended", questions: items.map((item) => ({ question: item.question ?? "" })) } as any };
       const title = questionTitle(multi ? multi.map((item) => item.question).join(" / ") : items[0]!.question);
       const registered = questions.register({ tool: "ask_user", title, form: "ask", present: (target, signal, afterRun) => present(target, params, items, multi, signal, afterRun) });
       if (!registered) {
         return { content: text("Not asked: another question is already waiting for the user. End the turn, and ask this one after their answer."), isError: true, details: { error: "a question is already registered" } };
       }
       const details: AskToolDetails = { ...describe(items[0]!), response: null, cancelled: false, status: "registered", ...(multi ? { answers: items.map((item) => ({ ...describe(item), response: null, cancelled: false, status: "registered" as const })) } : {}) };
-      return { content: text(REGISTERED), details };
+      return { content: text(REGISTERED), structuredContent: { status: "registered", questions: items.map((item) => ({ question: item.question ?? "" })) } as any, details };
     },
     renderCall(args: any, theme) {
       const questions: any[] = Array.isArray(args.questions) ? args.questions : [];

@@ -70,6 +70,7 @@ export function registerTasks(pi: ExtensionAPI, onWidgetRegistered?: () => void)
   const paseo = !!process.env.PASEO_AGENT_ID;
   const result = (text: string, isError = false, call?: { action: string; params: Record<string, unknown> }) => ({
     content: [{ type: "text" as const, text }],
+    structuredContent: taskList(snapshot) as any,
     details: {
       snapshot: cloneSnapshot(snapshot),
       ...(paseo && call ? paseoTodo(snapshot, call.action, call.params, isError ? text : undefined) : {}),
@@ -158,6 +159,7 @@ export function registerTasks(pi: ExtensionAPI, onWidgetRegistered?: () => void)
       description: Type.String({ description: "What needs to be done and how you will know it is done" }),
       activeForm: Type.Optional(Type.String({ description: "Present continuous form shown while in progress (e.g. 'Running tests')" })),
     }),
+    outputSchema: TASK_LIST_OUTPUT,
     async execute(_id, params: any) {
       return create(params);
     },
@@ -176,6 +178,7 @@ export function registerTasks(pi: ExtensionAPI, onWidgetRegistered?: () => void)
       description: Type.Optional(Type.String({ description: "New description" })),
       activeForm: Type.Optional(Type.String({ description: "New present continuous form" })),
     }),
+    outputSchema: TASK_LIST_OUTPUT,
     async execute(_id, params: any) {
       return update(params);
     },
@@ -191,6 +194,7 @@ export function registerTasks(pi: ExtensionAPI, onWidgetRegistered?: () => void)
     label: "TaskList",
     description: LIST_DESCRIPTION,
     parameters: Type.Object({}),
+    outputSchema: TASK_LIST_OUTPUT,
     async execute() {
       return list();
     },
@@ -203,6 +207,7 @@ export function registerTasks(pi: ExtensionAPI, onWidgetRegistered?: () => void)
     label: "TaskGet",
     description: GET_DESCRIPTION,
     parameters: Type.Object({ taskId: Type.String({ description: "The id of the task to show" }) }),
+    outputSchema: TASK_LIST_OUTPUT,
     async execute(_id, params: any) {
       return get(params);
     },
@@ -210,6 +215,21 @@ export function registerTasks(pi: ExtensionAPI, onWidgetRegistered?: () => void)
     renderResult: renderResultLine,
   });
   return feed;
+}
+
+/** The list as it stands after the call, the same tasks every result's details carry. */
+const TASK_LIST_OUTPUT = Type.Object({
+  tasks: Type.Array(Type.Object({
+    id: Type.Number(),
+    subject: Type.String(),
+    status: Type.Union([Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed")]),
+    description: Type.Optional(Type.String()),
+    activeForm: Type.Optional(Type.String()),
+  }), { description: "Tasks in the current list, in order." }),
+});
+
+function taskList(snapshot: TaskSnapshot) {
+  return { tasks: snapshot.tasks.map((task) => ({ id: task.id, subject: task.subject, status: task.status, description: task.description, ...(task.activeForm ? { activeForm: task.activeForm } : {}) })) };
 }
 
 const STATUS = Type.Union([Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed"), Type.Literal("deleted")], { description: "New status; deleted removes the task" });
@@ -237,6 +257,7 @@ function registerTodoTool(pi: ExtensionAPI, ops: { create(p: any): any; update(p
       activeForm: Type.Optional(Type.String({ description: "create/update: present continuous form shown while in progress" })),
       status: Type.Optional(STATUS),
     }),
+    outputSchema: TASK_LIST_OUTPUT,
     async execute(_id, params: any) {
       switch (params?.action) {
         case "create": return ops.create(params);

@@ -32,7 +32,8 @@
   "pi": {
     "extensions": [
       "./extensions/orchestrator"
-    ]
+    ],
+    "changelogPath": "./CHANGELOG.md"
   },
   "dependencies": {
     "@joplin/turndown-plugin-gfm": "^1.0.64",

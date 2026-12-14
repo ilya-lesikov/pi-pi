@@ -1,7 +1,7 @@
 import { spawn, execFileSync, type ChildProcess } from "child_process";
 import { createInterface, type Interface as ReadlineInterface } from "readline";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "@sinclair/typebox";
+import { Type, type TSchema } from "@sinclair/typebox";
 import { getLogger } from "./log.js";
 
 function findCbmBin(): string | null {
@@ -213,13 +213,19 @@ function projectName(cwd: string): string {
   return cwd.replace(/^\//, "").replace(/\//g, "-");
 }
 
-function ok(text: string) {
-  return { content: [{ type: "text" as const, text }], details: {} };
+/** A result whose text is JSON: scripts receive the parsed value, the model the same text as before. */
+function json(value: unknown, schema: TSchema) {
+  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }], structuredContent: value as any, details: {}, outputSchema: schema };
 }
 
 function fail(text: string) {
   return { content: [{ type: "text" as const, text }], isError: true as const, details: {} };
 }
+
+const CBM_ANNOTATIONS = { readOnlyHint: true, openWorldHint: false } as const;
+
+/** Every cbm_* tool's result: the graph server's own JSON, passed through. */
+const CBM_OUTPUT = Type.Object({}, { additionalProperties: true, description: "The codebase graph's JSON answer, as its server returned it." });
 
 export function registerCbmTools(pi: ExtensionAPI, cwd: string): boolean {
   if (!isCbmAvailable()) return false;
@@ -246,6 +252,8 @@ export function registerCbmTools(pi: ExtensionAPI, cwd: string): boolean {
       limit: Type.Optional(Type.Number({ description: "Max results (default: 20)" })),
       project_path: Type.Optional(Type.String({ description: "Absolute path to the repo to search. Defaults to root project." })),
     }),
+    outputSchema: CBM_OUTPUT,
+    annotations: CBM_ANNOTATIONS,
     async execute(_toolCallId, params: any) {
       try {
         const targetCwd = params.project_path ?? cwd;
@@ -255,7 +263,7 @@ export function registerCbmTools(pi: ExtensionAPI, cwd: string): boolean {
         if (params.name_pattern) p.name_pattern = params.name_pattern;
         if (params.semantic_query) p.semantic_query = params.semantic_query;
         if (params.label) p.label = params.label;
-        return ok(JSON.stringify(await daemon.callTool("search_graph", p), null, 2));
+        return json(await daemon.callTool("search_graph", p), CBM_OUTPUT);
       } catch (e: any) {
         return fail(`cbm_search error: ${e.message}`);
       }
@@ -276,6 +284,8 @@ export function registerCbmTools(pi: ExtensionAPI, cwd: string): boolean {
       limit: Type.Optional(Type.Number({ description: "Max results (default: 20)" })),
       project_path: Type.Optional(Type.String({ description: "Absolute path to the repo to search. Defaults to root project." })),
     }),
+    outputSchema: CBM_OUTPUT,
+    annotations: CBM_ANNOTATIONS,
     async execute(_toolCallId, params: any) {
       try {
         const targetCwd = params.project_path ?? cwd;
@@ -283,7 +293,7 @@ export function registerCbmTools(pi: ExtensionAPI, cwd: string): boolean {
         const p: Record<string, unknown> = { project, pattern: params.pattern, limit: params.limit ?? 20 };
         if (params.file_pattern) p.file_pattern = params.file_pattern;
         if (params.path_filter) p.path_filter = params.path_filter;
-        return ok(JSON.stringify(await daemon.callTool("search_code", p), null, 2));
+        return json(await daemon.callTool("search_code", p), CBM_OUTPUT);
       } catch (e: any) {
         return fail(`cbm_search_code error: ${e.message}`);
       }
@@ -302,6 +312,8 @@ export function registerCbmTools(pi: ExtensionAPI, cwd: string): boolean {
       depth: Type.Optional(Type.Number({ description: "Max traversal depth (default: 3)" })),
       project_path: Type.Optional(Type.String({ description: "Absolute path to the repo to search. Defaults to root project." })),
     }),
+    outputSchema: CBM_OUTPUT,
+    annotations: CBM_ANNOTATIONS,
     async execute(_toolCallId, params: any) {
       try {
         const targetCwd = params.project_path ?? cwd;
@@ -312,7 +324,7 @@ export function registerCbmTools(pi: ExtensionAPI, cwd: string): boolean {
           direction: params.direction ?? "both",
           depth: params.depth ?? 3,
         };
-        return ok(JSON.stringify(await daemon.callTool("trace_path", p), null, 2));
+        return json(await daemon.callTool("trace_path", p), CBM_OUTPUT);
       } catch (e: any) {
         return fail(`cbm_trace error: ${e.message}`);
       }
@@ -330,6 +342,8 @@ export function registerCbmTools(pi: ExtensionAPI, cwd: string): boolean {
       since: Type.Optional(Type.String({ description: "Git ref or date (e.g. HEAD~5, v0.5.0)" })),
       project_path: Type.Optional(Type.String({ description: "Absolute path to the repo to search. Defaults to root project." })),
     }),
+    outputSchema: CBM_OUTPUT,
+    annotations: CBM_ANNOTATIONS,
     async execute(_toolCallId, params: any) {
       try {
         const targetCwd = params.project_path ?? cwd;
@@ -337,7 +351,7 @@ export function registerCbmTools(pi: ExtensionAPI, cwd: string): boolean {
         const p: Record<string, unknown> = { project };
         if (params.base_branch) p.base_branch = params.base_branch;
         if (params.since) p.since = params.since;
-        return ok(JSON.stringify(await daemon.callTool("detect_changes", p), null, 2));
+        return json(await daemon.callTool("detect_changes", p), CBM_OUTPUT);
       } catch (e: any) {
         return fail(`cbm_changes error: ${e.message}`);
       }
@@ -354,11 +368,13 @@ export function registerCbmTools(pi: ExtensionAPI, cwd: string): boolean {
       query: Type.String({ description: "Cypher query string" }),
       project_path: Type.Optional(Type.String({ description: "Absolute path to the repo to search. Defaults to root project." })),
     }),
+    outputSchema: CBM_OUTPUT,
+    annotations: CBM_ANNOTATIONS,
     async execute(_toolCallId, params: any) {
       try {
         const targetCwd = params.project_path ?? cwd;
         const project = await daemon.ensureIndexed(targetCwd);
-        return ok(JSON.stringify(await daemon.callTool("query_graph", { project, query: params.query }), null, 2));
+        return json(await daemon.callTool("query_graph", { project, query: params.query }), CBM_OUTPUT);
       } catch (e: any) {
         return fail(`cbm_query error: ${e.message}`);
       }
@@ -372,11 +388,13 @@ export function registerCbmTools(pi: ExtensionAPI, cwd: string): boolean {
     parameters: Type.Object({
       project_path: Type.Optional(Type.String({ description: "Absolute path to the repo to inspect. Defaults to root project." })),
     }),
+    outputSchema: CBM_OUTPUT,
+    annotations: CBM_ANNOTATIONS,
     async execute(_toolCallId, params: any) {
       try {
         const targetCwd = params.project_path ?? cwd;
         const project = await daemon.ensureIndexed(targetCwd);
-        return ok(JSON.stringify(await daemon.callTool("get_architecture", { project }), null, 2));
+        return json(await daemon.callTool("get_architecture", { project }), CBM_OUTPUT);
       } catch (e: any) {
         return fail(`cbm_architecture error: ${e.message}`);
       }
