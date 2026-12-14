@@ -219,7 +219,7 @@ class ChildSession implements WorkerSession {
             cacheRead: message.usage.cacheRead ?? 0,
             cacheWrite: message.usage.cacheWrite ?? 0,
             cost: message.usage.cost?.total ?? 0,
-          });
+          }, { provider: message.provider, model: message.model, usage: message.usage });
         }
         break;
       }

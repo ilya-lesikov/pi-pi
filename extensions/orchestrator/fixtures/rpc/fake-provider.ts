@@ -1,4 +1,5 @@
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model } from "@earendil-works/pi-ai";
+import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /**
@@ -25,7 +26,7 @@ function stream(model: Model<any>, context: Context, options?: { onPayload?: (pa
 
 async function send(model: Model<any>, context: Context, options: { onPayload?: (payload: unknown, model: Model<any>) => unknown } | undefined, out: ReturnType<typeof createAssistantMessageEventStream>) {
   // Shaped like the Anthropic request a subscription sends, and offered to extensions the way real providers do.
-  let payload: any = { system: [{ type: "text", text: "You are Claude Code." }, { type: "text", text: context.systemPrompt ?? "" }], messages: context.messages };
+  let payload: any = { system: [{ type: "text", text: "You are Claude Code." }, { type: "text", text: getCurrentSystemPrompt(context.messages) }], messages: context.messages };
   const replaced = await options?.onPayload?.(payload, model);
   if (replaced !== undefined) payload = replaced;
   const steps = script();

@@ -97,12 +97,44 @@ function fallbackSettings(orchestrator: Orchestrator): { auto: boolean; retryAft
   }
 }
 
+/** How long a reported rate limit stays the one an error message is read against. */
+const RATE_LIMIT_RESPONSE_MEMORY_MS = 60_000;
+
+/** The newest rate-limit response, as `after_provider_response` saw it. */
+let lastRateLimit: { retryAfterMs: number | null; at: number } | null = null;
+
+/** The Retry-After header as a wait in milliseconds: seconds or an HTTP date. */
+export function parseRetryAfter(value: string | undefined, now: number): number | null {
+  if (!value) return null;
+  if (/^\d+$/.test(value.trim())) return Number(value) * 1000;
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? null : Math.max(0, date - now);
+}
+
+/** Remembers a provider response's Retry-After while it was a rate limit; any later response, a successful retry included, ends that. */
+export function recordProviderResponse(event: { status: number; headers: Record<string, string> }, now = Date.now()): void {
+  if (event.status !== 429) {
+    lastRateLimit = null;
+    return;
+  }
+  const retryAfter = Object.entries(event.headers).find(([name]) => name.toLowerCase() === "retry-after")?.[1];
+  lastRateLimit = { retryAfterMs: parseRetryAfter(retryAfter, now), at: now };
+}
+
+/** How long a rate limit seen in the last minute asked to wait, when the headers carried it. */
+function recentRetryAfterMs(now: number): number | null {
+  if (!lastRateLimit || now - lastRateLimit.at > RATE_LIMIT_RESPONSE_MEMORY_MS) return null;
+  return lastRateLimit.retryAfterMs;
+}
+
 /**
- * How long the provider said to wait, when it said: a Retry-After the adapter
- * folded into its message, or the ChatGPT subscription's own "Try again in ~N
- * min" sentence.
+ * How long the provider said to wait, when it said: the Retry-After header of
+ * the rate limit the host just reported, a Retry-After the adapter folded into
+ * its message, or the ChatGPT subscription's own "Try again in ~N min" sentence.
  */
-export function retryHintMs(message?: string): number | null {
+export function retryHintMs(message?: string, now = Date.now()): number | null {
+  const header = recentRetryAfterMs(now);
+  if (header !== null) return header;
   if (typeof message !== "string") return null;
   const minutes = /try again in ~?\s*(\d+)\s*min/i.exec(message);
   if (minutes) return Math.max(1, Number(minutes[1])) * 60_000;

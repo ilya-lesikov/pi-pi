@@ -17,7 +17,18 @@ import { ledgerFileFor, recoveredRecord, unreportedEntries, WorkerLedger } from 
 import { currentHost, notice } from "../notices.js";
 import { isTransientProviderError } from "../provider-retry.js";
 import { isRateLimitError } from "../rate-limit-fallback.js";
-import type { WorkerEvent, WorkerRecord, WorkerSessionFactory, WorkerSpawnSpec } from "./types.js";
+import type { WorkerEvent, WorkerRecord, WorkerSessionFactory, WorkerSpawnSpec, WorkerUsageSource } from "./types.js";
+
+/** Puts a worker's reply on the root session's bill, which the host's footer and /session otherwise leave out. */
+function recordWorkerUsage(orchestrator: Orchestrator, record: WorkerRecord, source: WorkerUsageSource): void {
+  orchestrator.pi.appendUsage?.({
+    kind: "subagent",
+    provider: source.provider,
+    model: source.model,
+    usage: source.usage as any,
+    note: record.spec.type,
+  });
+}
 
 export interface WorkerHooks {
   /** Validates the spawn and returns preloaded skill documents, or a refusal. */
@@ -80,6 +91,7 @@ export function createWorkers(orchestrator: Orchestrator, hooks: WorkerHooks, cr
     questionTimeoutMs: () => config()?.performance?.internals?.workerQuestionTimeout ?? 10 * 60_000,
     // A rate limit is pi's to retry and the fallback's to route around.
     isTransientError: (error) => isTransientProviderError(error) && !isRateLimitError(error),
+    onUsage: (record, source) => recordWorkerUsage(orchestrator, record, source),
     onPruned: (record) => ledger?.forget(record),
     onShutdown: () => ledger?.release(),
   });

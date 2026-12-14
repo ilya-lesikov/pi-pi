@@ -5,6 +5,9 @@ import lockfile from "proper-lockfile";
 import * as piAiOAuth from "@earendil-works/pi-ai/oauth";
 import { getModel, getModels } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+
+/** The chat member of pi's model config union: every model pi-pi registers is a chat model. */
+type ChatModelConfig = Extract<ProviderModelConfig, { type?: "chat" }>;
 import { readScopedRoutingSettings, type RoutingSettings } from "./config.js";
 import { DIRECT_SUB_PROVIDER, GATEWAY_SUB_MODEL_PREFIX, GATEWAY_SUB_PROVIDER, LLM_API_PROVIDER, CODEX_PROVIDER as CODEX } from "./routing.js";
 import { getLogger } from "./log.js";
@@ -1264,7 +1267,7 @@ function noteFallbackWindow(modelId: string, declared: OpenRouterModelData | und
 function buildProviderModelConfig(
   flantModelId: string,
   metadata: Record<string, OpenRouterModelData>,
-): ProviderModelConfig {
+): ChatModelConfig {
   const modelMeta = metadata[flantModelId];
   const modality = (modelMeta?.modality ?? "text").toLowerCase();
   return {
@@ -1308,19 +1311,19 @@ function buildProviderModelConfig(
  * are not permitted`. The gateway now forwards an unknown Anthropic beta as-is,
  * verified against both betas on both models.
  */
-function applyClaudeModelCapabilities(config: ProviderModelConfig, bareModelId: string): ProviderModelConfig {
+function applyClaudeModelCapabilities(config: ChatModelConfig, bareModelId: string): ChatModelConfig {
   const catalog = modelRegistryRef?.find?.("anthropic", bareModelId)
     ?? (typeof getModel === "function" ? getModel("anthropic" as never, bareModelId as never) : undefined);
   if (!catalog) return config;
   const { allowedFallbackModels: _droppedFallbacks, ...compat } = (catalog.compat ?? {}) as Record<string, unknown>;
-  const out: ProviderModelConfig = { ...config };
-  if (Object.keys(compat).length > 0) out.compat = compat as ProviderModelConfig["compat"];
-  if (catalog.thinkingLevelMap) out.thinkingLevelMap = catalog.thinkingLevelMap as ProviderModelConfig["thinkingLevelMap"];
+  const out: ChatModelConfig = { ...config };
+  if (Object.keys(compat).length > 0) out.compat = compat as ChatModelConfig["compat"];
+  if (catalog.thinkingLevelMap) out.thinkingLevelMap = catalog.thinkingLevelMap as ChatModelConfig["thinkingLevelMap"];
   if (typeof catalog.contextWindow === "number" && catalog.contextWindow > 0) out.contextWindow = catalog.contextWindow;
   if (typeof catalog.maxTokens === "number" && catalog.maxTokens > 0) out.maxTokens = catalog.maxTokens;
   // Without the gateway's metadata a model would be declared text-only, and pi
   // replaces every image sent to a text-only model with a placeholder.
-  if (Array.isArray(catalog.input) && catalog.input.length > 0) out.input = catalog.input as ProviderModelConfig["input"];
+  if (Array.isArray(catalog.input) && catalog.input.length > 0) out.input = catalog.input as ChatModelConfig["input"];
   if (typeof catalog.reasoning === "boolean") out.reasoning = catalog.reasoning;
   return out;
 }

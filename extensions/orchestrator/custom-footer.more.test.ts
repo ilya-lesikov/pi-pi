@@ -34,7 +34,7 @@ function tracker(values: Partial<Record<string, number | boolean>> = {}): any {
   };
 }
 
-function render(width = 200, branch: string | null = "main"): string[] {
+function render(width = 200, branch: string | null = "main"): readonly string[] {
   const footer = createCustomFooter({ requestRender: () => {} } as any, theme, {} as any, () => branch);
   try {
     return footer.render(width);

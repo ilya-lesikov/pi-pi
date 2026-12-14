@@ -297,15 +297,16 @@ describe("child session events", () => {
 
   it("reports usage of assistant messages only, retries, compaction and turn ends", async () => {
     const { session, calls } = await started();
-    session.emit({ type: "message_end", message: { role: "assistant", usage: { input: 10, output: 5, cacheRead: 2, cacheWrite: 1, cost: { total: 0.5 } } } });
+    const usage = { input: 10, output: 5, cacheRead: 2, cacheWrite: 1, cost: { total: 0.5 } };
+    session.emit({ type: "message_end", message: { role: "assistant", provider: "p", model: "m", usage } });
     session.emit({ type: "message_end", message: { role: "assistant", usage: {} } });
     session.emit({ type: "message_end", message: { role: "user", content: "x" } });
     session.emit({ type: "auto_retry_start", attempt: 2, maxAttempts: 3, delayMs: 1000, errorMessage: "overloaded\n  try later" });
     session.emit({ type: "compaction_start", reason: "threshold" });
     session.emit({ type: "turn_end", message: {}, toolResults: [] });
     expect(calls.filter(([name]) => name !== "event")).toEqual([
-      ["usage", { input: 10, output: 5, cacheRead: 2, cacheWrite: 1, cost: 0.5 }],
-      ["usage", { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }],
+      ["usage", { input: 10, output: 5, cacheRead: 2, cacheWrite: 1, cost: 0.5 }, { provider: "p", model: "m", usage }],
+      ["usage", { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, { provider: undefined, model: undefined, usage: {} }],
       ["step", "retrying after a provider error (attempt 2/3): overloaded try later"],
       ["step", "compacting its context"],
       ["turnEnd"],

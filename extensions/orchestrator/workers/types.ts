@@ -25,6 +25,13 @@ export interface WorkerQuestion {
   seen?: boolean;
 }
 
+/** The assistant message a usage report comes from, as the host reported it. */
+export interface WorkerUsageSource {
+  provider: string;
+  model: string;
+  usage: object;
+}
+
 export interface WorkerUsage {
   input: number;
   output: number;
@@ -77,7 +84,7 @@ export interface WorkerSessionHooks {
   onToolStart(toolName: string, summary: string): void;
   onToolEnd(): void;
   onTurnEnd(): void;
-  onUsage(usage: Partial<WorkerUsage>): void;
+  onUsage(usage: Partial<WorkerUsage>, source?: WorkerUsageSource): void;
   onText(text: string): void;
   /** A message the session finished: the user prompt, a reply, a tool result. */
   onMessage?(message: unknown): void;
